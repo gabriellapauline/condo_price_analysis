@@ -113,9 +113,7 @@ def data_tab(df: pd.DataFrame) -> None:
             flash("success", "Demo data loaded.")
             st.rerun()
         if (df.source == "demo").any() and st.button("Remove demo data"):
-            transactions.store_path().unlink(missing_ok=True)
-            if (df.source != "demo").any():
-                transactions.save(df[df.source != "demo"])
+            transactions.remove_source("demo")
             flash("success", "Demo data removed.")
             st.rerun()
 

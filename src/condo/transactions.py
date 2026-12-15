@@ -82,8 +82,24 @@ def save(df: pd.DataFrame, *, replace_source: str | None = None) -> pd.DataFrame
         existing = existing[existing.source != replace_source]
     merged = pd.concat([existing, normalize(df)], ignore_index=True)
     merged = merged.drop_duplicates(subset=DEDUPE_KEY + ["source"]).reset_index(drop=True)
-    merged.to_parquet(store_path(), index=False)
+    _write(merged)
     return merged
+
+
+def remove_source(source: str) -> pd.DataFrame:
+    """Delete every row from one source and return what is left."""
+    kept = load()
+    kept = kept[kept.source != source].reset_index(drop=True)
+    _write(kept)
+    return kept
+
+
+def _write(df: pd.DataFrame) -> None:
+    """Write via a temp file so a crash mid-write cannot corrupt the store."""
+    path = store_path()
+    tmp = path.with_name(path.name + ".tmp")
+    df.to_parquet(tmp, index=False)
+    os.replace(tmp, path)
 
 
 def projects_with_location(df: pd.DataFrame) -> pd.DataFrame:
