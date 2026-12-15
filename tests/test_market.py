@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 from condo import market, transactions
+from condo.finance import Purchase
 
 
 def sales(project, months, *, district="05", segment="RCR", ptype="Condominium", psf=1000.0, per_month=3,
@@ -89,3 +90,17 @@ def test_comparables_window_and_size_tolerance():
     assert len(wide) == 12  # now 140 and 60 sqm fit (1507 and 646 sqft)
     short = market.comparables(df, "A", area_sqft=1076.0, months=3)
     assert set(short.contract_date) == {pd.Timestamp("2025-12-01")}
+
+
+def test_simulation_with_no_volatility_is_deterministic_growth():
+    p = Purchase(price=1_000_000, downpayment=250_000, annual_interest_rate=0.03, holding_years=3)
+    sim = market.simulate(p, 0.05, 0.0, runs=100)
+    assert sim.sale_prices == pytest.approx(1_000_000 * 1.05**3)
+
+
+def test_simulation_spread_follows_std_and_handles_part_years():
+    p = Purchase(price=1_000_000, downpayment=250_000, annual_interest_rate=0.03, holding_years=2.5)
+    narrow = market.simulate(p, 0.03, 0.01, runs=2_000)
+    wide = market.simulate(p, 0.03, 0.10, runs=2_000)
+    assert wide.sale_prices.std() > 5 * narrow.sale_prices.std()
+    assert np.median(narrow.sale_prices) == pytest.approx(1_000_000 * 1.03**2.5, rel=0.01)

@@ -15,13 +15,12 @@ from condo import demo, geo, market, transactions, ura
 from condo.transactions import Source
 from dataclasses import replace
 
-from condo.finance import (Outcome, Purchase, Residency, breakeven_appreciation, evaluate, profit_for_sale_prices,
-                           projected_price)
+from condo.analysis import Listing, analyse
+from condo.finance import Outcome, Purchase, Residency, profit_for_sale_prices, projected_price
 from condo.recommend import Label, recommend
 
 st.set_page_config(page_title="Condo price analysis", layout="wide")
 
-DEFAULT_GROWTH_PCT = 2.0  # used when there is no history and no input
 SERIES = ["#257de0", "#f47230", "#00b894"]  # validated categorical slots 1-3
 SEQUENTIAL = "Blues"
 GOOD, BAD = "#008a17", "#ec4647"
@@ -246,10 +245,9 @@ def analyse_tab(df: pd.DataFrame) -> None:
         # cannot clobber a number the user typed, and out-of-range history cannot crash the widget.
         growth_input = st.number_input(
             "Expected price growth (%/yr)", min_value=-20.0, max_value=30.0, value=None, step=0.1, key="growth",
-            placeholder=f"{growth.mean * 100:.1f} (history)" if growth else "2.0 (default)",
+            placeholder=f"{growth.mean * 100:.1f} (history)" if growth else f"{market.DEFAULT_GROWTH * 100:.1f} (default)",
             help="Leave blank to use the historical average for the selected project.",
         )
-        appreciation = growth_input if growth_input is not None else (growth.mean * 100 if growth else DEFAULT_GROWTH_PCT)
 
     try:
         p = Purchase(
@@ -273,15 +271,10 @@ def analyse_tab(df: pd.DataFrame) -> None:
             f"Minimum cash downpayment {money(p.min_cash_downpayment)}; CPF/cash split beyond that is not modelled."
         )
 
-    outcome = evaluate(p, projected_price(p.price, appreciation / 100, p.months))
-    be = breakeven_appreciation(p)
-    # Centre the simulation on the user's growth assumption, with historical volatility when known.
-    spread = market.Growth(appreciation / 100, growth.std if growth else market.DEFAULT_VOLATILITY, 0, "assumption")
-    sim = market.simulate(p, spread)
-    comps = market.comparables(df, project, area_sqft) if project else df.iloc[0:0]
-    listing_psf = price / area_sqft
-    comps_psf = float(comps.psf.median()) if len(comps) else None
-    verdict = recommend(outcome, be, growth, sim, listing_psf, comps_psf, len(comps))
+    listing = Listing(project, price, area_sqft)
+    result = analyse(df, listing, p, growth_override=None if growth_input is None else growth_input / 100)
+    outcome, be, sim, comps, verdict = result.outcome, result.breakeven, result.sim, result.comps, result.verdict
+    listing_psf = listing.psf
 
     st.divider()
     icon = {Label.FAVOURABLE: "✅", Label.MARGINAL: "⚠️", Label.UNFAVOURABLE: "⛔"}[verdict.label]

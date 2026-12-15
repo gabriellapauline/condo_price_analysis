@@ -1,10 +1,10 @@
 import pandas as pd
 import pytest
 
+from condo import demo, transactions, ura
+from condo.analysis import Listing, analyse
+from condo.finance import Purchase, projected_price
 from condo.transactions import Source
-from condo import demo, market, transactions, ura
-from condo.finance import Purchase, evaluate, breakeven_appreciation, projected_price
-from condo.recommend import recommend
 
 URA_PAYLOAD = [
     {
@@ -57,16 +57,33 @@ def test_store_is_idempotent(tmp_path, monkeypatch):
 def test_end_to_end_on_demo_data():
     df = transactions.normalize(demo.generate())
     project = "DEMO Tampines Grove"
-    growth = market.growth_estimate(df, project)
-    assert growth is not None and growth.level == "project"
-    assert -0.1 < growth.mean < 0.15
-
-    comps = market.comparables(df, project, area_sqft=1000)
-    assert not comps.empty and (comps.project == project).all()
-
     p = Purchase(price=1_400_000, downpayment=350_000, annual_interest_rate=0.028, holding_years=5)
-    sim = market.simulate(p, growth, runs=2_000)
-    assert 0 <= sim.probability_of_profit <= 1
-    verdict = recommend(evaluate(p, projected_price(p.price, growth.mean, p.months)), breakeven_appreciation(p), growth, sim, 1400, comps.psf.median(), len(comps))
-    assert verdict.label in {"Favourable", "Marginal", "Unfavourable"}
-    assert len(verdict.signals) == 4
+    result = analyse(df, Listing(project, 1_400_000, 1_000), p)
+
+    assert result.growth is not None and result.growth.level == "project"
+    assert -0.1 < result.growth.mean < 0.15
+    assert result.assumed_growth == result.growth.mean
+    assert not result.comps.empty and (result.comps.project == project).all()
+    assert 0 <= result.sim.probability_of_profit <= 1
+    assert result.outcome.sale_price == pytest.approx(projected_price(1_400_000, result.growth.mean, 60))
+    assert len(result.verdict.signals) == 4
+    assert result.verdict.score == sum(s.score for s in result.verdict.signals)
+
+
+def test_growth_override_moves_the_base_case_not_the_history():
+    df = transactions.normalize(demo.generate())
+    p = Purchase(price=1_400_000, downpayment=350_000, annual_interest_rate=0.028, holding_years=5)
+    base = analyse(df, Listing("DEMO Tampines Grove", 1_400_000, 1_000), p)
+    bull = analyse(df, Listing("DEMO Tampines Grove", 1_400_000, 1_000), p, growth_override=0.10)
+    assert bull.growth == base.growth
+    assert bull.assumed_growth == 0.10
+    assert bull.outcome.net_profit > base.outcome.net_profit
+    assert bull.sim.probability_of_profit > base.sim.probability_of_profit
+
+
+def test_unknown_project_still_gets_a_market_level_analysis():
+    df = transactions.normalize(demo.generate())
+    p = Purchase(price=1_400_000, downpayment=350_000, annual_interest_rate=0.028, holding_years=5)
+    result = analyse(df, Listing(None, 1_400_000, 1_000), p)
+    assert result.comps.empty
+    assert result.growth.level == "whole market"

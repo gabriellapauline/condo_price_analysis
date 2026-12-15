@@ -13,6 +13,7 @@ MIN_YOY_POINTS = 4  # year-on-year observations needed before trusting a growth 
 MIN_WINDOW_SALES = 5  # a trailing year with fewer sales than this has no usable median
 TRAILING_QUARTERS = 4
 DEFAULT_VOLATILITY = 0.05  # yearly std of growth assumed when there is no history to measure
+DEFAULT_GROWTH = 0.02  # yearly growth assumed when there is no history and the user gave none
 
 
 def trailing_year_psf(df: pd.DataFrame) -> pd.Series:
@@ -102,12 +103,12 @@ class Simulation:
         return float(np.percentile(self.profits, q))
 
 
-def simulate(p: Purchase, growth: Growth, *, runs: int = 10_000, seed: int = 7) -> Simulation:
-    """Monte Carlo of sale prices with yearly returns drawn from the historical distribution."""
+def simulate(p: Purchase, mean: float, std: float, *, runs: int = 10_000, seed: int = 7) -> Simulation:
+    """Monte Carlo of sale prices with yearly returns drawn from Normal(mean, std)."""
     rng = np.random.default_rng(seed)
     whole, frac = divmod(p.months, 12)
     years = whole + (1 if frac else 0)
-    returns = rng.normal(growth.mean, growth.std, size=(runs, years))
+    returns = rng.normal(mean, std, size=(runs, years))
     returns = np.clip(returns, -0.9, None)
     if frac:
         returns[:, -1] = (1 + returns[:, -1]) ** (frac / 12) - 1
