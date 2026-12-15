@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
+from functools import cached_property
 from enum import Enum
 
 import numpy as np
@@ -141,8 +142,12 @@ class Outcome:
     selling_costs: float
     net_profit: float
     roi: float  # net profit / upfront cash
-    annualized_return: float  # IRR on all cash flows, NaN if undefined
     cash_flows: tuple[float, ...]  # month 0 .. month N, investor's perspective
+
+    @cached_property
+    def annualized_return(self) -> float:
+        """IRR on all cash flows, computed on first use. NaN when the flows never change sign."""
+        return irr_annual(self.cash_flows)
 
 
 def evaluate(p: Purchase, sale_price: float | None = None) -> Outcome:
@@ -186,24 +191,27 @@ def evaluate(p: Purchase, sale_price: float | None = None) -> Outcome:
         selling_costs=selling,
         net_profit=net,
         roi=net / upfront if upfront else math.nan,
-        annualized_return=irr_annual(flows),
         cash_flows=tuple(flows),
     )
 
 
-def irr_annual(monthly_flows: list[float]) -> float:
-    """Annualised IRR of monthly cash flows, by bisection. NaN when no sign change."""
+def irr_annual(monthly_flows: list[float] | tuple[float, ...]) -> float:
+    """Annualised IRR of monthly cash flows, by bisection. NaN only when no sign change."""
     flows = np.asarray(monthly_flows, dtype=float)
+    if not ((flows > 0).any() and (flows < 0).any()):
+        return math.nan
     t = np.arange(len(flows))
 
     def npv(rate: float) -> float:
-        return float(np.sum(flows / (1 + rate) ** t))
+        return float(np.sum(flows * (1 + rate) ** -t))
 
-    lo, hi = -0.99, 1.0
+    # Monthly rate bracket. Anything outside it is not a plausible property return,
+    # and (1 + rate) ** -t stays finite for holds of several decades.
+    lo, hi = -0.5, 0.5
     f_lo, f_hi = npv(lo), npv(hi)
-    if math.isnan(f_lo) or math.isnan(f_hi) or f_lo * f_hi > 0:
+    if f_lo * f_hi > 0:
         return math.nan
-    for _ in range(200):
+    for _ in range(100):
         mid = (lo + hi) / 2
         f_mid = npv(mid)
         if f_lo * f_mid <= 0:

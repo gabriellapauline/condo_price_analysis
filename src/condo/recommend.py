@@ -62,7 +62,9 @@ def _odds(sim: Simulation | None) -> Signal:
 def _return(outcome: Outcome) -> Signal:
     irr = outcome.annualized_return
     if math.isnan(irr):
-        return Signal("Return on cash", -2, "Cash flows never turn positive.")
+        if max(outcome.cash_flows) <= 0:
+            return Signal("Return on cash", -2, "Cash flows never turn positive.")
+        return Signal("Return on cash", 0, "IRR could not be computed for these cash flows.")
     score = 2 if irr >= 0.08 else 1 if irr >= 0.04 else 0 if irr >= 0.02 else -1 if irr >= 0 else -2
     return Signal("Return on cash", score, f"Base case returns {irr:.1%}/yr on the cash you put in (IRR).")
 

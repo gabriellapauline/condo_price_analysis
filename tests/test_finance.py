@@ -10,6 +10,7 @@ from condo.finance import (
     breakeven_appreciation,
     bsd,
     evaluate,
+    irr_annual,
     monthly_installment,
     outstanding_balance,
     profit_for_sale_prices,
@@ -85,7 +86,19 @@ def test_ltv_flag_and_validation():
         base(downpayment=2_000_000)
 
 
-def test_irr_is_nan_when_never_profitable():
-    o = evaluate(base(annual_appreciation=-0.3))
+def test_irr_is_finite_for_twenty_year_hold():
+    o = evaluate(base(holding_years=20, monthly_rent=4_500, annual_appreciation=0.05))
+    assert o.net_profit > 0
+    assert math.isfinite(o.annualized_return)
+    assert 0 < o.annualized_return < 0.2
+
+
+def test_irr_is_negative_not_nan_for_a_losing_sale():
+    o = evaluate(base(annual_appreciation=-0.03))
     assert o.net_profit < 0
-    assert math.isnan(o.annualized_return) or o.annualized_return < 0
+    assert o.annualized_return < 0
+
+
+def test_irr_is_nan_only_without_sign_change():
+    assert math.isnan(irr_annual([-100.0, -5.0, -5.0]))
+    assert irr_annual([-100.0] + [0.0] * 11 + [110.0]) == pytest.approx(0.10, abs=1e-6)
