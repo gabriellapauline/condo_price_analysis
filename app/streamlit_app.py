@@ -99,9 +99,11 @@ def data_tab(df: pd.DataFrame) -> None:
         upload = st.file_uploader("CSV file", type="csv")
         if upload is not None and st.button("Import CSV"):
             try:
-                imported = ura.read_csv(upload)
-                transactions.save(imported)
-                flash("success", f"Imported {len(imported):,} rows from {upload.name}.")
+                imported = transactions.import_once(upload.getvalue(), ura.read_csv)
+                if imported is None:
+                    flash("info", f"{upload.name} was already imported, so nothing changed.")
+                else:
+                    flash("success", f"Imported {imported:,} rows from {upload.name}.")
             except Exception as exc:  # unreadable or unexpected file
                 flash("error", f"Could not import {upload.name}: {exc}")
             st.rerun()

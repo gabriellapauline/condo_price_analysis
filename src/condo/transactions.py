@@ -6,7 +6,11 @@ everything downstream reads only these columns.
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
+from collections.abc import Callable
+from io import BytesIO
 from pathlib import Path
 
 import pandas as pd
@@ -30,7 +34,15 @@ COLUMNS: dict[str, str] = {
     "source": "string",  # ura / csv / demo
 }
 
-DEDUPE_KEY = ["project", "street", "area_sqm", "price", "contract_date", "floor_range"]
+_FLOOR = re.compile(r"^\s*(B?\d+)\s*(?:to|-)\s*(B?\d+)\s*$", re.IGNORECASE)
+
+
+def normalize_floor_range(value: object) -> object:
+    """One format for every source: "06-10", "B1-B5". Unknown or missing becomes NA."""
+    m = _FLOOR.match(str(value)) if pd.notna(value) else None
+    if not m:
+        return pd.NA
+    return "-".join(p.upper() if p[0] in "bB" else p.zfill(2) for p in m.groups())
 
 
 def normalize(df: pd.DataFrame) -> pd.DataFrame:
@@ -47,6 +59,7 @@ def normalize(df: pd.DataFrame) -> pd.DataFrame:
             out[col] = pd.to_numeric(out[col], errors="coerce").astype("float64")
         else:
             out[col] = out[col].astype("string")
+    out["floor_range"] = out.floor_range.map(normalize_floor_range).astype("string")
     out = out.dropna(subset=["project", "area_sqm", "price", "contract_date"])
     out = out[(out.area_sqm > 0) & (out.price > 0)]
     out["area_sqft"] = out.area_sqm * SQFT_PER_SQM
@@ -64,31 +77,63 @@ def store_path() -> Path:
     return data_dir() / "transactions.parquet"
 
 
-def load() -> pd.DataFrame:
+def _read() -> pd.DataFrame:
     path = store_path()
     if not path.exists():
         return normalize(pd.DataFrame(columns=list(COLUMNS)))
     return pd.read_parquet(path)
 
 
+def load() -> pd.DataFrame:
+    """The store as the analysis should see it.
+
+    URA API data is authoritative: CSV rows whose contract month falls inside the
+    date range the API covers are hidden (they stay on disk, so removing the API
+    data brings them back). Rows are never merged across sales, because two
+    identical-looking sales in one month can be genuinely separate deals.
+    """
+    df = _read()
+    ura_dates = df.contract_date[df.source == "ura"]
+    if ura_dates.empty:
+        return df
+    covered = (df.source == "csv") & df.contract_date.between(ura_dates.min(), ura_dates.max())
+    return df[~covered].reset_index(drop=True)
+
+
 def save(df: pd.DataFrame, *, replace_source: str | None = None) -> pd.DataFrame:
-    """Merge rows into the local store. Rerunning with the same rows changes nothing.
+    """Add rows to the local store.
 
     replace_source drops existing rows from that source first, so a refresh
-    of the same feed replaces rather than accumulates.
+    of the same feed replaces rather than accumulates. Without it rows are appended,
+    so callers importing files must guard against importing the same file twice
+    (see import_once).
     """
-    existing = load()
+    existing = _read()
     if replace_source is not None:
         existing = existing[existing.source != replace_source]
     merged = pd.concat([existing, normalize(df)], ignore_index=True)
-    merged = merged.drop_duplicates(subset=DEDUPE_KEY + ["source"]).reset_index(drop=True)
     _write(merged)
     return merged
 
 
+def import_once(data: bytes, parse: Callable[[BytesIO], pd.DataFrame]) -> int | None:
+    """Parse and save a file unless these exact bytes were imported before.
+
+    Returns rows imported, or None when the file was already imported.
+    """
+    marker = data_dir() / "imports" / hashlib.sha256(data).hexdigest()
+    if marker.exists():
+        return None
+    df = parse(BytesIO(data))
+    save(df)
+    marker.parent.mkdir(exist_ok=True)
+    marker.touch()
+    return len(df)
+
+
 def remove_source(source: str) -> pd.DataFrame:
     """Delete every row from one source and return what is left."""
-    kept = load()
+    kept = _read()
     kept = kept[kept.source != source].reset_index(drop=True)
     _write(kept)
     return kept

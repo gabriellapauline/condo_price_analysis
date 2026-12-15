@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from pathlib import Path
 
 from . import demo, transactions, ura
 
@@ -29,7 +30,9 @@ def main(argv: list[str] | None = None) -> int:
         df = ura.fetch_all(args.access_key, progress=lambda b: print(f"batch {b}/4", file=sys.stderr))
         store = transactions.save(df, replace_source="ura")
     elif args.command == "import-csv":
-        store = transactions.save(ura.read_csv(args.path))
+        imported = transactions.import_once(Path(args.path).read_bytes(), ura.read_csv)
+        print("already imported, nothing changed" if imported is None else f"imported {imported:,} rows", file=sys.stderr)
+        store = transactions.load()
     elif args.command == "demo":
         store = transactions.save(demo.generate(), replace_source="demo")
     else:
