@@ -1,0 +1,1 @@
+"""Singapore condo price analysis."""

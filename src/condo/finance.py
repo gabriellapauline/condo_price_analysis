@@ -1,0 +1,234 @@
+"""Pure purchase/hold/sell economics for a Singapore private residential unit.
+
+Rates reflect rules in force for purchases from 4 Jul 2025 (SSD) and 27 Apr 2023 (ABSD).
+Check IRAS before relying on them: governments change these often.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, replace
+from enum import Enum
+
+import numpy as np
+
+MAX_LTV = 0.75  # first housing loan, no outstanding loans
+
+
+class Residency(str, Enum):
+    SC = "Singapore Citizen"
+    PR = "Permanent Resident"
+    FOREIGNER = "Foreigner"
+
+
+# ABSD rate for the 1st, 2nd and 3rd-or-later residential property.
+ABSD_RATES: dict[Residency, tuple[float, float, float]] = {
+    Residency.SC: (0.0, 0.20, 0.30),
+    Residency.PR: (0.05, 0.30, 0.35),
+    Residency.FOREIGNER: (0.60, 0.60, 0.60),
+}
+
+# Buyer's Stamp Duty: (band width, marginal rate).
+BSD_BANDS: tuple[tuple[float, float], ...] = (
+    (180_000, 0.01),
+    (180_000, 0.02),
+    (640_000, 0.03),
+    (500_000, 0.04),
+    (1_500_000, 0.05),
+    (math.inf, 0.06),
+)
+
+# Seller's Stamp Duty: (held up to N years, rate on sale price).
+SSD_SCHEDULE: tuple[tuple[float, float], ...] = ((1, 0.16), (2, 0.12), (3, 0.08), (4, 0.04))
+
+
+def bsd(price: float) -> float:
+    duty, remaining = 0.0, price
+    for width, rate in BSD_BANDS:
+        portion = min(remaining, width)
+        duty += portion * rate
+        remaining -= portion
+        if remaining <= 0:
+            break
+    return duty
+
+
+def absd_rate(residency: Residency, nth_property: int) -> float:
+    return ABSD_RATES[residency][min(max(nth_property, 1), 3) - 1]
+
+
+def ssd_rate(holding_years: float) -> float:
+    for limit, rate in SSD_SCHEDULE:
+        if holding_years <= limit:
+            return rate
+    return 0.0
+
+
+def monthly_installment(principal: float, annual_rate: float, years: int) -> float:
+    n = years * 12
+    if principal <= 0:
+        return 0.0
+    r = annual_rate / 12
+    if r == 0:
+        return principal / n
+    return principal * r / (1 - (1 + r) ** -n)
+
+
+def outstanding_balance(principal: float, annual_rate: float, years: int, months_paid: int) -> float:
+    if principal <= 0:
+        return 0.0
+    months_paid = min(months_paid, years * 12)
+    r = annual_rate / 12
+    pmt = monthly_installment(principal, annual_rate, years)
+    if r == 0:
+        return principal - pmt * months_paid
+    growth = (1 + r) ** months_paid
+    return principal * growth - pmt * (growth - 1) / r
+
+
+@dataclass(frozen=True)
+class Purchase:
+    price: float
+    downpayment: float
+    annual_interest_rate: float  # 0.03 == 3%
+    holding_years: float
+    annual_appreciation: float  # expected price growth, 0.03 == 3%/yr
+    loan_tenure_years: int = 30
+    residency: Residency = Residency.SC
+    nth_property: int = 1
+    monthly_rent: float = 0.0
+    monthly_maintenance: float = 0.0
+    annual_property_tax: float = 0.0
+    buying_legal_fees: float = 3_000.0
+    selling_cost_rate: float = 0.02  # agent commission + legal, as share of sale price
+
+    def __post_init__(self) -> None:
+        if self.price <= 0:
+            raise ValueError("price must be positive")
+        if not 0 <= self.downpayment <= self.price:
+            raise ValueError("downpayment must be between 0 and the price")
+        if self.holding_years <= 0:
+            raise ValueError("holding period must be positive")
+        if self.loan_tenure_years <= 0:
+            raise ValueError("loan tenure must be positive")
+
+    @property
+    def loan(self) -> float:
+        return self.price - self.downpayment
+
+    @property
+    def months(self) -> int:
+        return max(1, round(self.holding_years * 12))
+
+    @property
+    def ltv_exceeded(self) -> bool:
+        return self.loan > self.price * MAX_LTV + 1e-6
+
+
+@dataclass(frozen=True)
+class Outcome:
+    sale_price: float
+    bsd: float
+    absd: float
+    upfront_cash: float
+    monthly_installment: float
+    interest_paid: float
+    principal_repaid: float
+    outstanding_loan: float
+    holding_costs: float
+    rental_income: float
+    ssd: float
+    selling_costs: float
+    net_profit: float
+    roi: float  # net profit / upfront cash
+    annualized_return: float  # IRR on all cash flows, NaN if undefined
+    cash_flows: tuple[float, ...]  # month 0 .. month N, investor's perspective
+
+
+def evaluate(p: Purchase, sale_price: float | None = None) -> Outcome:
+    months = p.months
+    if sale_price is None:
+        sale_price = p.price * (1 + p.annual_appreciation) ** (months / 12)
+
+    duty_bsd = bsd(p.price)
+    duty_absd = p.price * absd_rate(p.residency, p.nth_property)
+    upfront = p.downpayment + duty_bsd + duty_absd + p.buying_legal_fees
+
+    pmt = monthly_installment(p.loan, p.annual_interest_rate, p.loan_tenure_years)
+    paid_months = min(months, p.loan_tenure_years * 12)
+    outstanding = outstanding_balance(p.loan, p.annual_interest_rate, p.loan_tenure_years, paid_months)
+    principal_repaid = p.loan - outstanding
+    interest = pmt * paid_months - principal_repaid
+
+    monthly_cost = p.monthly_maintenance + p.annual_property_tax / 12
+    ssd = sale_price * ssd_rate(p.holding_years)
+    selling = sale_price * p.selling_cost_rate
+
+    flows = [-upfront]
+    for m in range(1, months + 1):
+        installment = pmt if m <= paid_months else 0.0
+        flows.append(p.monthly_rent - monthly_cost - installment)
+    flows[-1] += sale_price - ssd - selling - outstanding
+
+    net = sum(flows)
+    return Outcome(
+        sale_price=sale_price,
+        bsd=duty_bsd,
+        absd=duty_absd,
+        upfront_cash=upfront,
+        monthly_installment=pmt,
+        interest_paid=interest,
+        principal_repaid=principal_repaid,
+        outstanding_loan=outstanding,
+        holding_costs=monthly_cost * months,
+        rental_income=p.monthly_rent * months,
+        ssd=ssd,
+        selling_costs=selling,
+        net_profit=net,
+        roi=net / upfront if upfront else math.nan,
+        annualized_return=irr_annual(flows),
+        cash_flows=tuple(flows),
+    )
+
+
+def irr_annual(monthly_flows: list[float]) -> float:
+    """Annualised IRR of monthly cash flows, by bisection. NaN when no sign change."""
+    flows = np.asarray(monthly_flows, dtype=float)
+    t = np.arange(len(flows))
+
+    def npv(rate: float) -> float:
+        return float(np.sum(flows / (1 + rate) ** t))
+
+    lo, hi = -0.99, 1.0
+    f_lo, f_hi = npv(lo), npv(hi)
+    if math.isnan(f_lo) or math.isnan(f_hi) or f_lo * f_hi > 0:
+        return math.nan
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        f_mid = npv(mid)
+        if f_lo * f_mid <= 0:
+            hi = mid
+        else:
+            lo, f_lo = mid, f_mid
+    return (1 + (lo + hi) / 2) ** 12 - 1
+
+
+def profit_for_sale_prices(p: Purchase, sale_prices: np.ndarray) -> np.ndarray:
+    """Net profit for many sale prices at once. Profit is linear in the sale price."""
+    base = evaluate(p, sale_price=0.0).net_profit
+    keep = 1 - ssd_rate(p.holding_years) - p.selling_cost_rate
+    return base + np.asarray(sale_prices) * keep
+
+
+def breakeven_appreciation(p: Purchase) -> float:
+    """Annual price growth at which net profit is zero."""
+    keep = 1 - ssd_rate(p.holding_years) - p.selling_cost_rate
+    base = evaluate(p, sale_price=0.0).net_profit
+    breakeven_price = -base / keep
+    if breakeven_price <= 0:
+        return -1.0  # profitable even if the unit became worthless
+    return (breakeven_price / p.price) ** (12 / p.months) - 1
+
+
+def with_appreciation(p: Purchase, rate: float) -> Purchase:
+    return replace(p, annual_appreciation=rate)
