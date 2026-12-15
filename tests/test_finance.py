@@ -16,12 +16,16 @@ from condo.finance import (
     outstanding_balance,
     profit_for_sale_prices,
     ssd_rate,
-    with_appreciation,
+    projected_price,
 )
 
 
+def at_growth(p, growth):
+    return evaluate(p, projected_price(p.price, growth, p.months))
+
+
 def base(**kw):
-    args = dict(price=1_500_000, downpayment=375_000, annual_interest_rate=0.03, holding_years=5, annual_appreciation=0.03)
+    args = dict(price=1_500_000, downpayment=375_000, annual_interest_rate=0.03, holding_years=5)
     return Purchase(**(args | kw))
 
 
@@ -51,7 +55,8 @@ def test_mortgage_fully_repaid_at_tenure():
 
 
 def test_cash_flows_sum_to_net_profit_and_reconcile():
-    o = evaluate(base(monthly_rent=4_000, monthly_maintenance=400, annual_property_tax=3_000))
+    p0 = base(monthly_rent=4_000, monthly_maintenance=400, annual_property_tax=3_000)
+    o = evaluate(p0, projected_price(p0.price, 0.03, p0.months))
     assert sum(o.cash_flows) == pytest.approx(o.net_profit)
     p = base()
     expected = (
@@ -65,7 +70,7 @@ def test_cash_flows_sum_to_net_profit_and_reconcile():
 def test_breakeven_growth_gives_zero_profit():
     p = base(monthly_rent=3_500)
     rate = breakeven_appreciation(p)
-    assert evaluate(with_appreciation(p, rate)).net_profit == pytest.approx(0, abs=1e-3)
+    assert evaluate(p, projected_price(p.price, rate, p.months)).net_profit == pytest.approx(0, abs=1e-3)
 
 
 def test_vectorised_profit_matches_evaluate():
@@ -76,8 +81,8 @@ def test_vectorised_profit_matches_evaluate():
 
 
 def test_selling_inside_ssd_window_costs_more():
-    assert evaluate(base(holding_years=2)).ssd > 0
-    assert evaluate(base(holding_years=5)).ssd == 0
+    assert at_growth(base(holding_years=2), 0.03).ssd > 0
+    assert at_growth(base(holding_years=5), 0.03).ssd == 0
 
 
 def test_ltv_flag_and_validation():
@@ -89,14 +94,14 @@ def test_ltv_flag_and_validation():
 
 
 def test_irr_is_finite_for_twenty_year_hold():
-    o = evaluate(base(holding_years=20, monthly_rent=4_500, annual_appreciation=0.05))
+    o = at_growth(base(holding_years=20, monthly_rent=4_500), 0.05)
     assert o.net_profit > 0
     assert math.isfinite(o.annualized_return)
     assert 0 < o.annualized_return < 0.2
 
 
 def test_irr_is_negative_not_nan_for_a_losing_sale():
-    o = evaluate(base(annual_appreciation=-0.03))
+    o = at_growth(base(), -0.03)
     assert o.net_profit < 0
     assert o.annualized_return < 0
 
@@ -145,7 +150,7 @@ def test_long_tenure_lowers_the_cap_and_says_why():
 
 def test_cash_invested_includes_carrying_costs_net_of_rent():
     p = base(monthly_maintenance=400)
-    o = evaluate(p)
+    o = at_growth(p, 0.03)
     expected = o.upfront_cash + o.monthly_installment * p.months + o.holding_costs
     assert o.cash_invested == pytest.approx(expected)
     assert o.roi == pytest.approx(o.net_profit / expected)
@@ -153,6 +158,21 @@ def test_cash_invested_includes_carrying_costs_net_of_rent():
 
 
 def test_cash_invested_never_drops_below_upfront_when_rent_covers_costs():
-    o = evaluate(base(monthly_rent=20_000))
+    o = at_growth(base(monthly_rent=20_000), 0.03)
     assert o.cash_invested == pytest.approx(o.upfront_cash)
     assert o.roi == pytest.approx(o.net_profit / o.upfront_cash)
+
+
+def test_projected_price_compounds_by_months():
+    assert projected_price(1_000_000, 0.10, 24) == pytest.approx(1_210_000)
+    assert projected_price(1_000_000, 0.10, 0) == 1_000_000
+
+
+def test_line_items_sum_to_net_profit():
+    p = base(monthly_rent=3_000, monthly_maintenance=400, annual_property_tax=3_000, holding_years=3)
+    o = at_growth(p, 0.04)
+    items = dict(o.line_items())
+    assert sum(items.values()) == pytest.approx(o.net_profit)
+    assert items["Sale price"] > 0 > items["Downpayment"]
+    assert items["Seller's stamp duty"] < 0  # sold inside the SSD window
+    assert items["Rent received"] == pytest.approx(3_000 * 36)

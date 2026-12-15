@@ -2,7 +2,7 @@ import pandas as pd
 import pytest
 
 from condo import demo, market, transactions, ura
-from condo.finance import Purchase, evaluate, breakeven_appreciation
+from condo.finance import Purchase, evaluate, breakeven_appreciation, projected_price
 from condo.recommend import recommend
 
 URA_PAYLOAD = [
@@ -63,10 +63,9 @@ def test_end_to_end_on_demo_data():
     comps = market.comparables(df, project, area_sqft=1000)
     assert not comps.empty and (comps.project == project).all()
 
-    p = Purchase(price=1_400_000, downpayment=350_000, annual_interest_rate=0.028, holding_years=5,
-                 annual_appreciation=growth.mean)
+    p = Purchase(price=1_400_000, downpayment=350_000, annual_interest_rate=0.028, holding_years=5)
     sim = market.simulate(p, growth, runs=2_000)
     assert 0 <= sim.probability_of_profit <= 1
-    verdict = recommend(evaluate(p), breakeven_appreciation(p), growth, sim, 1400, comps.psf.median(), len(comps))
+    verdict = recommend(evaluate(p, projected_price(p.price, growth.mean, p.months)), breakeven_appreciation(p), growth, sim, 1400, comps.psf.median(), len(comps))
     assert verdict.label in {"Favourable", "Marginal", "Unfavourable"}
     assert len(verdict.signals) == 4

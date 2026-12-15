@@ -14,7 +14,8 @@ import streamlit as st
 from condo import demo, geo, market, transactions, ura
 from dataclasses import replace
 
-from condo.finance import Purchase, Residency, breakeven_appreciation, evaluate
+from condo.finance import (Outcome, Purchase, Residency, breakeven_appreciation, evaluate, profit_for_sale_prices,
+                           projected_price)
 from condo.recommend import recommend
 
 st.set_page_config(page_title="Condo price analysis", layout="wide")
@@ -252,7 +253,7 @@ def analyse_tab(df: pd.DataFrame) -> None:
     try:
         p = Purchase(
             price=price, downpayment=downpayment, annual_interest_rate=rate / 100, holding_years=holding,
-            annual_appreciation=appreciation / 100, loan_tenure_years=tenure, residency=residency, nth_property=nth, borrower_age=int(borrower_age),
+            loan_tenure_years=tenure, residency=residency, nth_property=nth, borrower_age=int(borrower_age),
             monthly_rent=rent, monthly_maintenance=maintenance, annual_property_tax=property_tax,
             selling_cost_rate=selling_cost / 100,
         )
@@ -271,7 +272,7 @@ def analyse_tab(df: pd.DataFrame) -> None:
             f"Minimum cash downpayment {money(p.min_cash_downpayment)}; CPF/cash split beyond that is not modelled."
         )
 
-    outcome = evaluate(p)
+    outcome = evaluate(p, projected_price(p.price, appreciation / 100, p.months))
     be = breakeven_appreciation(p)
     # Centre the simulation on the user's growth assumption, with historical volatility when known.
     spread = market.Growth(appreciation / 100, growth.std if growth else market.DEFAULT_VOLATILITY, 0, "assumption")
@@ -314,26 +315,18 @@ def analyse_tab(df: pd.DataFrame) -> None:
             st.info("Pick a project to compare the asking price with actual sales.")
 
     with st.expander("Cost breakdown"):
-        rows = {
-            "Downpayment": p.downpayment, "Buyer's stamp duty": outcome.bsd, "Additional buyer's stamp duty": outcome.absd,
-            "Legal fees (buying)": p.buying_legal_fees, "Monthly instalment": outcome.monthly_installment,
-            "Interest paid while holding": outcome.interest_paid, "Principal repaid while holding": outcome.principal_repaid,
-            "Maintenance + property tax": outcome.holding_costs, "Rent received": outcome.rental_income,
-            "Projected sale price": outcome.sale_price, "Seller's stamp duty": outcome.ssd,
-            "Selling costs": outcome.selling_costs, "Loan repaid at sale": outcome.outstanding_loan,
-        }
-        st.dataframe(pd.DataFrame({"Item": rows.keys(), "Amount": [money(v) for v in rows.values()]}), hide_index=True, width="stretch")
+        items = outcome.line_items()
+        table = [*items, ("Net profit", outcome.net_profit)]
+        st.dataframe(pd.DataFrame({"Item": [k for k, _ in table], "Amount": [money(v) for _, v in table]}),
+                     hide_index=True, width="stretch")
+        st.caption(f"Monthly instalment {money(outcome.monthly_installment)}. Of the instalments paid while holding, "
+                   f"{money(outcome.interest_paid)} is interest and {money(outcome.principal_repaid)} is principal.")
 
     location_section(df, project)
 
 
-def waterfall(o) -> go.Figure:
-    items = [
-        ("Sale price", o.sale_price), ("Loan repaid", -o.outstanding_loan), ("Upfront cash", -o.upfront_cash),
-        ("Instalments", -(o.interest_paid + o.principal_repaid)), ("Upkeep", -o.holding_costs),
-        ("Rent", o.rental_income), ("SSD", -o.ssd), ("Selling costs", -o.selling_costs),
-    ]
-    items = [(k, v) for k, v in items if abs(v) > 0.5]
+def waterfall(o: Outcome) -> go.Figure:
+    items = [(k, v) for k, v in o.line_items() if abs(v) > 0.5]
     fig = go.Figure(go.Waterfall(
         x=[k for k, _ in items] + ["Net profit"], y=[v for _, v in items] + [0],
         measure=["relative"] * len(items) + ["total"],
@@ -359,7 +352,11 @@ def histogram(sim: market.Simulation) -> go.Figure:
 def sensitivity(p: Purchase) -> go.Figure:
     years = np.arange(1, 16)
     growth = np.round(np.arange(-0.02, 0.0601, 0.01), 3)
-    z = [[evaluate(replace(p, holding_years=float(y), annual_appreciation=float(g))).net_profit for y in years] for g in growth]
+    rows = {}
+    for y in years:
+        held = replace(p, holding_years=float(y))
+        rows[y] = profit_for_sale_prices(held, projected_price(p.price, growth, held.months))
+    z = np.array([[rows[y][i] for y in years] for i in range(len(growth))])
     lim = max(abs(np.min(z)), abs(np.max(z)))
     fig = go.Figure(go.Heatmap(
         z=z, x=years, y=[round(g * 100) for g in growth], colorscale=[[0, BAD], [0.5, "#f0f0f0"], [1, SERIES[0]]],

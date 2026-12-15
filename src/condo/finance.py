@@ -7,7 +7,7 @@ Check IRAS before relying on them: governments change these often.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import cached_property
 from enum import Enum
 
@@ -125,7 +125,6 @@ class Purchase:
     downpayment: float
     annual_interest_rate: float  # 0.03 == 3%
     holding_years: float
-    annual_appreciation: float  # expected price growth, 0.03 == 3%/yr
     loan_tenure_years: int = 30
     residency: Residency = Residency.SC
     nth_property: int = 1  # also taken as the number of housing loans for the LTV cap
@@ -177,8 +176,10 @@ class Purchase:
 @dataclass(frozen=True)
 class Outcome:
     sale_price: float
+    downpayment: float
     bsd: float
     absd: float
+    buying_legal_fees: float
     upfront_cash: float
     monthly_installment: float
     interest_paid: float
@@ -193,16 +194,35 @@ class Outcome:
     roi: float  # net profit / cash_invested
     cash_flows: tuple[float, ...]  # month 0 .. month N, investor's perspective
 
+    def line_items(self) -> tuple[tuple[str, float], ...]:
+        """Signed cash movements from the investor's side, in time order. They sum to net_profit."""
+        return (
+            ("Downpayment", -self.downpayment),
+            ("Buyer's stamp duty", -self.bsd),
+            ("Additional buyer's stamp duty", -self.absd),
+            ("Legal fees (buying)", -self.buying_legal_fees),
+            ("Instalments paid (interest + principal)", -(self.interest_paid + self.principal_repaid)),
+            ("Maintenance + property tax", -self.holding_costs),
+            ("Rent received", self.rental_income),
+            ("Sale price", self.sale_price),
+            ("Loan repaid at sale", -self.outstanding_loan),
+            ("Seller's stamp duty", -self.ssd),
+            ("Selling costs", -self.selling_costs),
+        )
+
     @cached_property
     def annualized_return(self) -> float:
         """IRR on all cash flows, computed on first use. NaN when the flows never change sign."""
         return irr_annual(self.cash_flows)
 
 
-def evaluate(p: Purchase, sale_price: float | None = None) -> Outcome:
+def projected_price(price: float, growth: float, months: int) -> float:
+    """Price after `months` of compound growth at `growth` a year."""
+    return price * (1 + growth) ** (months / 12)
+
+
+def evaluate(p: Purchase, sale_price: float) -> Outcome:
     months = p.months
-    if sale_price is None:
-        sale_price = p.price * (1 + p.annual_appreciation) ** (months / 12)
 
     duty_bsd = bsd(p.price)
     duty_absd = p.price * absd_rate(p.residency, p.nth_property)
@@ -229,8 +249,10 @@ def evaluate(p: Purchase, sale_price: float | None = None) -> Outcome:
     cash_invested = max(upfront, upfront + carry)
     return Outcome(
         sale_price=sale_price,
+        downpayment=p.downpayment,
         bsd=duty_bsd,
         absd=duty_absd,
+        buying_legal_fees=p.buying_legal_fees,
         upfront_cash=upfront,
         monthly_installment=pmt,
         interest_paid=interest,
@@ -273,22 +295,23 @@ def irr_annual(monthly_flows: list[float] | tuple[float, ...]) -> float:
     return (1 + (lo + hi) / 2) ** 12 - 1
 
 
-def profit_for_sale_prices(p: Purchase, sale_prices: np.ndarray) -> np.ndarray:
-    """Net profit for many sale prices at once. Profit is linear in the sale price."""
-    base = evaluate(p, sale_price=0.0).net_profit
+def _sale_terms(p: Purchase) -> tuple[float, float]:
+    """Net profit is linear in the sale price: profit = base + keep * sale_price."""
     keep = 1 - ssd_rate(p.holding_years) - p.selling_cost_rate
+    base = evaluate(p, sale_price=0.0).net_profit
+    return base, keep
+
+
+def profit_for_sale_prices(p: Purchase, sale_prices: np.ndarray) -> np.ndarray:
+    """Net profit for many sale prices at once."""
+    base, keep = _sale_terms(p)
     return base + np.asarray(sale_prices) * keep
 
 
 def breakeven_appreciation(p: Purchase) -> float:
     """Annual price growth at which net profit is zero."""
-    keep = 1 - ssd_rate(p.holding_years) - p.selling_cost_rate
-    base = evaluate(p, sale_price=0.0).net_profit
+    base, keep = _sale_terms(p)
     breakeven_price = -base / keep
     if breakeven_price <= 0:
         return -1.0  # profitable even if the unit became worthless
     return (breakeven_price / p.price) ** (12 / p.months) - 1
-
-
-def with_appreciation(p: Purchase, rate: float) -> Purchase:
-    return replace(p, annual_appreciation=rate)
