@@ -72,7 +72,7 @@ and 35% of price for the 1st, 2nd and 3rd or later housing loan, falling to 55%,
 15% when the tenure exceeds 30 years or age plus tenure exceeds 65. The app counts
 "this will be your Nth property" as your Nth housing loan, and does not split the
 downpayment between CPF and cash beyond reporting the minimum cash required (5% of
-price at 75% LTV, 25% otherwise).
+price for a first loan at 75%, 10% for a first loan at 55%, 25% for later loans).
 
 ## Tests
 
