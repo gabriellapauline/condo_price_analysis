@@ -269,7 +269,7 @@ def analyse_tab(df: pd.DataFrame) -> None:
     outcome = evaluate(p)
     be = breakeven_appreciation(p)
     # Centre the simulation on the user's growth assumption, with historical volatility when known.
-    spread = market.Growth(appreciation / 100, growth.std if growth else 0.05, 0, "assumption")
+    spread = market.Growth(appreciation / 100, growth.std if growth else market.DEFAULT_VOLATILITY, 0, "assumption")
     sim = market.simulate(p, spread)
     comps = market.comparables(df, project, area_sqft) if project else df.iloc[0:0]
     listing_psf = price / area_sqft
