@@ -285,7 +285,8 @@ def analyse_tab(df: pd.DataFrame) -> None:
 
     m = st.columns(5)
     m[0].metric("Net profit (base case)", money(outcome.net_profit))
-    m[1].metric("Return on cash", f"{outcome.roi:.1%}")
+    m[1].metric("Return on cash invested", f"{outcome.roi:.1%}",
+                help=f"Net profit over {money(outcome.cash_invested)}: upfront cash plus instalments and upkeep, less rent.")
     m[2].metric("Annualised (IRR)", "n/a" if math.isnan(outcome.annualized_return) else f"{outcome.annualized_return:.1%}")
     m[3].metric("Chance of profit", f"{sim.probability_of_profit:.0%}")
     m[4].metric("Breakeven growth", f"{be:.1%}/yr")

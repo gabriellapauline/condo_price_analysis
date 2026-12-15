@@ -141,3 +141,18 @@ def test_long_tenure_lowers_the_cap_and_says_why():
     assert p.ltv_limit.ltv == 0.55
     assert "tenure over 30" in p.ltv_limit.reason
     assert "age" in base(borrower_age=45).ltv_limit.reason
+
+
+def test_cash_invested_includes_carrying_costs_net_of_rent():
+    p = base(monthly_maintenance=400)
+    o = evaluate(p)
+    expected = o.upfront_cash + o.monthly_installment * p.months + o.holding_costs
+    assert o.cash_invested == pytest.approx(expected)
+    assert o.roi == pytest.approx(o.net_profit / expected)
+    assert o.cash_invested > o.upfront_cash
+
+
+def test_cash_invested_never_drops_below_upfront_when_rent_covers_costs():
+    o = evaluate(base(monthly_rent=20_000))
+    assert o.cash_invested == pytest.approx(o.upfront_cash)
+    assert o.roi == pytest.approx(o.net_profit / o.upfront_cash)

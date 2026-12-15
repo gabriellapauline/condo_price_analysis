@@ -189,7 +189,8 @@ class Outcome:
     ssd: float
     selling_costs: float
     net_profit: float
-    roi: float  # net profit / upfront cash
+    cash_invested: float  # upfront + instalments + holding costs - rent, never below upfront
+    roi: float  # net profit / cash_invested
     cash_flows: tuple[float, ...]  # month 0 .. month N, investor's perspective
 
     @cached_property
@@ -224,6 +225,8 @@ def evaluate(p: Purchase, sale_price: float | None = None) -> Outcome:
     flows[-1] += sale_price - ssd - selling - outstanding
 
     net = sum(flows)
+    carry = pmt * paid_months + monthly_cost * months - p.monthly_rent * months
+    cash_invested = max(upfront, upfront + carry)
     return Outcome(
         sale_price=sale_price,
         bsd=duty_bsd,
@@ -238,7 +241,8 @@ def evaluate(p: Purchase, sale_price: float | None = None) -> Outcome:
         ssd=ssd,
         selling_costs=selling,
         net_profit=net,
-        roi=net / upfront if upfront else math.nan,
+        cash_invested=cash_invested,
+        roi=net / cash_invested,
         cash_flows=tuple(flows),
     )
 
