@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from condo import demo, transactions
+from condo import demo, transactions, ura
 
 APP = str(Path(__file__).parents[1] / "app" / "streamlit_app.py")
 
@@ -66,3 +66,41 @@ def test_growth_outside_input_range_does_not_crash(tmp_path, monkeypatch):
     at = AppTest.from_file(APP, default_timeout=60).run()
     at.selectbox[0].select("BOOM").run()
     assert not at.exception
+
+
+def _click(at, label):
+    next(b for b in at.button if b.label == label).click()
+
+
+def test_data_tab_outcome_survives_the_rerun(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONDO_DATA_DIR", str(tmp_path))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    _click(at, "Load demo data")
+    at.run()
+    assert any("Demo data loaded" in s.value for s in at.success)
+
+
+def test_failed_ura_fetch_is_shown(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONDO_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("URA_ACCESS_KEY", raising=False)
+
+    def boom(key, progress=None):
+        raise RuntimeError("bad key")
+
+    monkeypatch.setattr(ura, "fetch_all", boom)
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.text_input[0].set_value("abc").run()
+    _click(at, "Fetch from URA")
+    at.run()
+    assert any("URA fetch failed: bad key" in e.value for e in at.error)
+
+
+def test_env_ura_key_is_not_sent_to_the_browser(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONDO_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("URA_ACCESS_KEY", "secret-key-123")
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert not at.exception
+    assert not any(t.label == "URA access key" for t in at.text_input)
+    rendered = " ".join(str(e.value) for e in at.main if hasattr(e, "value"))
+    assert "secret-key-123" not in rendered
+    assert any("Key configured from environment" in c.value for c in at.caption)

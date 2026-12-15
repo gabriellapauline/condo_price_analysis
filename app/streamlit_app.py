@@ -61,41 +61,62 @@ def amenities_for(lat: float, lon: float) -> pd.DataFrame:
 # ---------------------------------------------------------------- data tab
 
 
+def flash(kind: str, message: str) -> None:
+    """Queue a message to show on the next run. st.rerun() would otherwise discard it."""
+    st.session_state["flash"] = (kind, message)
+
+
+def show_flash() -> None:
+    kind, message = st.session_state.pop("flash", (None, None))
+    if kind:
+        getattr(st, kind)(message)
+
+
 def data_tab(df: pd.DataFrame) -> None:
+    show_flash()
     st.subheader("Load transactions")
     c1, c2, c3 = st.columns(3)
     with c1:
         st.markdown("**URA API** (real, last 5 years)")
         st.caption("Free key from eservice.ura.gov.sg/maps/api/reg.html")
-        key = st.text_input("URA access key", value=os.environ.get("URA_ACCESS_KEY", ""), type="password")
+        key = os.environ.get("URA_ACCESS_KEY")
+        if key:
+            st.caption("Key configured from environment")  # used server-side, never sent to the browser
+        else:
+            key = st.text_input("URA access key", type="password")
         if st.button("Fetch from URA", disabled=not key):
-            with st.status("Fetching from URA…") as status:
-                try:
-                    fetched = ura.fetch_all(key, progress=lambda b: status.write(f"Batch {b} of 4"))
+            try:
+                with st.spinner("Fetching from URA (4 batches)…"):
+                    fetched = ura.fetch_all(key)
                     transactions.save(fetched, replace_source="ura")
-                    status.update(label=f"Loaded {len(fetched):,} transactions", state="complete")
-                except Exception as exc:  # surface any network/API failure to the user
-                    status.update(label=f"URA fetch failed: {exc}", state="error")
+                flash("success", f"Loaded {len(fetched):,} transactions from URA.")
+            except Exception as exc:  # surface any network/API failure to the user
+                flash("error", f"URA fetch failed: {exc}")
             st.rerun()
     with c2:
         st.markdown("**URA CSV export**")
         st.caption("Download from URA's private residential transactions search, then upload here.")
         upload = st.file_uploader("CSV file", type="csv")
         if upload is not None and st.button("Import CSV"):
-            imported = ura.read_csv(upload)
-            transactions.save(imported)
-            st.success(f"Imported {len(imported):,} rows")
+            try:
+                imported = ura.read_csv(upload)
+                transactions.save(imported)
+                flash("success", f"Imported {len(imported):,} rows from {upload.name}.")
+            except Exception as exc:  # unreadable or unexpected file
+                flash("error", f"Could not import {upload.name}: {exc}")
             st.rerun()
     with c3:
         st.markdown("**Demo data** (synthetic)")
         st.caption("Invented projects with simulated prices, for trying the app.")
         if st.button("Load demo data"):
             transactions.save(demo.generate(), replace_source="demo")
+            flash("success", "Demo data loaded.")
             st.rerun()
         if (df.source == "demo").any() and st.button("Remove demo data"):
             transactions.store_path().unlink(missing_ok=True)
             if (df.source != "demo").any():
                 transactions.save(df[df.source != "demo"])
+            flash("success", "Demo data removed.")
             st.rerun()
 
     if len(df):
