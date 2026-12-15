@@ -62,3 +62,41 @@ def test_non_empty_result_is_cached(monkeypatch):
     geo.nearby_amenities(1.3, 103.8)
     geo.nearby_amenities(1.3, 103.8)
     assert len(asked) == 1
+
+
+@pytest.mark.parametrize(
+    "tags, expected",
+    [
+        ({"railway": "station", "station": "subway"}, "MRT/LRT station"),
+        ({"railway": "station", "station": "light_rail"}, "MRT/LRT station"),
+        ({"railway": "station", "station": "monorail"}, None),
+        ({"railway": "station"}, None),
+        ({"amenity": "school", "name": "Some Secondary School"}, "School"),
+        ({"amenity": "food_court"}, "Hawker/food court"),
+        ({"amenity": "marketplace"}, "Hawker/food court"),
+        ({"amenity": "doctors"}, "Clinic/hospital"),
+        ({"shop": "supermarket"}, "Supermarket"),
+        ({"shop": "mall"}, "Mall"),
+        ({"leisure": "park"}, "Park"),
+        ({"leisure": "pitch"}, None),
+        ({}, None),
+    ],
+)
+def test_tag_categorisation(tags, expected):
+    assert geo._category(tags) == expected
+
+
+def test_primary_schools_are_relabelled_separately():
+    tags = {"amenity": "school", "name": "Tao Nan Primary School"}
+    assert geo._category(tags) == "School"
+    assert geo._relabel_primary_school("School", tags) == "Primary school"
+    assert geo._relabel_primary_school("Park", {"name": "Primary Park"}) == "Park"
+
+
+def test_every_amenity_is_in_the_overpass_query_and_matches_itself():
+    query = geo._overpass_query(1.3, 103.8, 1500)
+    for amenity in geo.AMENITIES:
+        assert amenity.overpass_filter() in query
+        sample = {k: v[0] for k, v in amenity.tags.items()}
+        assert geo._category(sample) == amenity.label
+    assert '["amenity"~"^(food_court|marketplace)$"]' in query

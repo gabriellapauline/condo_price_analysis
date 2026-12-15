@@ -98,39 +98,49 @@ def _nominatim(query: str, limit: int) -> list[Place]:
     ]
 
 
-# Amenity category -> Overpass filter. Each filter is applied as nwr<filter>(around:...).
-AMENITIES: dict[str, str] = {
-    "MRT/LRT station": '["railway"="station"]["station"~"subway|light_rail"]',
-    "School": '["amenity"="school"]',
-    "Supermarket": '["shop"="supermarket"]',
-    "Mall": '["shop"="mall"]',
-    "Hawker/food court": '["amenity"~"food_court|marketplace"]',
-    "Park": '["leisure"="park"]',
-    "Clinic/hospital": '["amenity"~"clinic|hospital|doctors"]',
-}
+@dataclass(frozen=True)
+class Amenity:
+    """One category. A place matches when every tag in `tags` has one of the listed values."""
+
+    label: str
+    tags: dict[str, tuple[str, ...]]
+
+    def overpass_filter(self) -> str:
+        return "".join(
+            f'["{key}"="{values[0]}"]' if len(values) == 1 else f'["{key}"~"^({"|".join(values)})$"]'
+            for key, values in self.tags.items()
+        )
+
+    def matches(self, tags: dict) -> bool:
+        return all(tags.get(key) in values for key, values in self.tags.items())
+
+
+# The single source for both the Overpass query and the tag matcher.
+AMENITIES: tuple[Amenity, ...] = (
+    Amenity("MRT/LRT station", {"railway": ("station",), "station": ("subway", "light_rail")}),
+    Amenity("School", {"amenity": ("school",)}),
+    Amenity("Supermarket", {"shop": ("supermarket",)}),
+    Amenity("Mall", {"shop": ("mall",)}),
+    Amenity("Hawker/food court", {"amenity": ("food_court", "marketplace")}),
+    Amenity("Park", {"leisure": ("park",)}),
+    Amenity("Clinic/hospital", {"amenity": ("clinic", "hospital", "doctors")}),
+)
 
 
 def _overpass_query(lat: float, lon: float, radius_m: int) -> str:
-    parts = [f"nwr{flt}(around:{radius_m},{lat},{lon});" for flt in AMENITIES.values()]
+    parts = [f"nwr{a.overpass_filter()}(around:{radius_m},{lat},{lon});" for a in AMENITIES]
     return f"[out:json][timeout:60];({''.join(parts)});out center tags;"
 
 
 def _category(tags: dict) -> str | None:
-    if tags.get("railway") == "station" and tags.get("station") in ("subway", "light_rail"):
-        return "MRT/LRT station"
-    if tags.get("amenity") == "school":
-        return "Primary school" if "primary" in tags.get("name", "").lower() else "School"
-    if tags.get("shop") == "supermarket":
-        return "Supermarket"
-    if tags.get("shop") == "mall":
-        return "Mall"
-    if tags.get("amenity") in ("food_court", "marketplace"):
-        return "Hawker/food court"
-    if tags.get("leisure") == "park":
-        return "Park"
-    if tags.get("amenity") in ("clinic", "hospital", "doctors"):
-        return "Clinic/hospital"
-    return None
+    return next((a.label for a in AMENITIES if a.matches(tags)), None)
+
+
+def _relabel_primary_school(category: str | None, tags: dict) -> str | None:
+    """Primary schools matter for Primary 1 registration, so they get their own label."""
+    if category == "School" and "primary" in tags.get("name", "").lower():
+        return "Primary school"
+    return category
 
 
 def _overpass(query: str) -> list[dict]:
@@ -164,7 +174,7 @@ def nearby_amenities(lat: float, lon: float, radius_m: int = 1500) -> pd.DataFra
     rows = []
     for el in _overpass(_overpass_query(lat, lon, radius_m)):
         tags = el.get("tags", {})
-        cat = _category(tags)
+        cat = _relabel_primary_school(_category(tags), tags)
         point = el.get("center") or el
         if cat is None or "lat" not in point:
             continue
