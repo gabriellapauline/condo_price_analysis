@@ -15,7 +15,7 @@ period, given your mortgage rate and downpayment.
   project map.
 - **Unit analysis.** Models the whole buy, hold and sell cycle: BSD, ABSD, mortgage
   amortisation, maintenance, property tax, rent, SSD and selling costs. It reports net
-  profit, return on cash, IRR, breakeven price growth, a 10,000-path Monte Carlo using
+  profit, return on cash invested, IRR, breakeven price growth, a 10,000-path Monte Carlo using
   historical volatility, a holding period × growth sensitivity grid, and a comparison
   with recent similar-size sales in the same project.
 - **Verdict.** Scores asking price vs comparables, breakeven vs historical growth,
@@ -39,6 +39,8 @@ uv run condo status
 ```
 
 Data is stored in `data/` (git-ignored). Set `CONDO_DATA_DIR` to put it elsewhere.
+Importing the same CSV file twice does nothing. When URA API data is present, CSV rows
+from months the API covers are ignored, because the API is authoritative there.
 
 Geocoding uses OpenStreetMap Nominatim by default. Set `ONEMAP_TOKEN` to use OneMap
 instead, which has better coverage of Singapore building names.
@@ -56,6 +58,13 @@ Stamp duty rates are in `src/condo/finance.py`: BSD bands from Feb 2023, ABSD fr
 27 Apr 2023, SSD (16/12/8/4% within 4 years) for purchases from 4 Jul 2025. Verify them
 with IRAS before relying on a result. The model treats rent, maintenance and property
 tax as flat, and ignores refinancing, vacancy and CPF accrued interest.
+
+The loan cap follows the MAS table for individual borrowers with bank loans: 75%, 45%
+and 35% of price for the 1st, 2nd and 3rd or later housing loan, falling to 55%, 25% and
+15% when the tenure exceeds 30 years or age plus tenure exceeds 65. The app counts
+"this will be your Nth property" as your Nth housing loan, and does not split the
+downpayment between CPF and cash beyond reporting the minimum cash required (5% of
+price at 75% LTV, 25% otherwise).
 
 ## Tests
 
