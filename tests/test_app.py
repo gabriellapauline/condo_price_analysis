@@ -134,3 +134,19 @@ def test_market_tab_handles_one_month_of_sales_with_unknown_segment(tmp_path, mo
     at = AppTest.from_file(APP, default_timeout=60).run()
     assert not at.exception
     assert dict((m.label, m.value) for m in at.metric)["Transactions"] == "6"
+
+
+def test_pasting_a_listing_fills_the_form(demo_store):
+    text = (Path(__file__).parent / "fixtures" / "propertyguru_forest_woods.txt").read_text()
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.text_area(key="listing_text").input(text)
+    at.button[0].click().run()
+    assert not at.exception
+    assert at.number_input(key="price").value == 1_200_000
+    assert at.number_input(key="area").value == 603
+    assert at.number_input(key="rent").value == 3_000
+    assert at.number_input(key="downpayment").value == 300_000
+    assert any("2 bed" in s.value and "District 19" in s.value for s in at.success)
+    # Forest Woods is not in the demo data, so the user is told to pick the project.
+    assert any("project with sales data" in w.value for w in at.warning)
+    assert not any("Session State API" in w.value for w in at.warning)

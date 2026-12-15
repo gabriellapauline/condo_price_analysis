@@ -47,10 +47,18 @@ instead, which has better coverage of Singapore building names.
 
 ## Listings
 
-PropertyGuru and similar portals block automated access and forbid scraping in their
-terms, so the app does not scrape them. Copy the asking price and size from the
-listing into the **Analyse a unit** tab and pick the project. The comparison then uses
-URA's recorded sale prices.
+PropertyGuru blocks automated requests with a Cloudflare challenge and forbids scraping
+in its terms, so the app cannot fetch a listing URL. Instead:
+
+1. Open the listing in your browser.
+2. Press Cmd+A, then Cmd+C.
+3. In **Analyse a unit**, open **Paste a listing**, paste, and click **Fill in from listing**.
+
+The app fills in the asking price, size, current rent (if the unit is tenanted), a 25%
+downpayment, and the project when it matches one in your transaction data. It also
+shows bedrooms, bathrooms, tenure, year built and district. Check the values before
+relying on the result. The parser looks for patterns, not one site's layout, so it
+also works on 99.co and similar pages.
 
 ## Assumptions to check
 

@@ -20,7 +20,11 @@ _BEDS = re.compile(r"\b(\d{1,2})\s*(?:\+\s*\d\s*)?(?:beds?|bedrooms?|br)\b", re.
 _BATHS = re.compile(r"\b(\d{1,2})\s*(?:baths?|bathrooms?)\b", re.I)
 _TENURE = re.compile(r"\b(freehold|999[- ]?(?:year|yr)s?(?:\s+leasehold)?|99[- ]?(?:year|yr)s?(?:\s+leasehold)?|leasehold)\b", re.I)
 _BUILT = re.compile(r"\b(?:built|top|completed|completion)\D{0,20}((?:19|20)\d{2})\b", re.I)
-_DISTRICT = re.compile(r"\bD\s?(\d{1,2})\b")
+_DISTRICT_WORD = re.compile(r"\bDistrict\s+(\d{1,2})\b", re.I)
+_DISTRICT_CODE = re.compile(r"\bD\s?(\d{1,2})\b")  # also appears in portal footers, so tried last
+_RENT = re.compile(
+    r"(?:tenanted|rented|rental|tenancy)[^$\n]{0,40}\$\s*(\d[\d,]*)\s*(?:/\s*(?:mo|month)|per\s+month|pm)\b", re.I
+)
 _POSTAL = re.compile(r"\bSingapore\s*(\d{6})\b", re.I)
 _URL = re.compile(r"propertyguru\.com\.sg/listing/(?:for-sale-)?([a-z0-9-]+?)-(\d{6,})", re.I)
 
@@ -37,6 +41,7 @@ class ListingDetails:
     postal: str | None = None
     project: str | None = None  # a name from the known projects, when one matched
     url_hint: str | None = None  # project words taken from a pasted listing URL
+    monthly_rent: float | None = None  # current tenancy, when the listing states one
     missing: tuple[str, ...] = field(default=())
 
     @property
@@ -92,6 +97,14 @@ def _tenure(text: str) -> str | None:
     return "Leasehold"
 
 
+def _district(text: str) -> str | None:
+    for pattern in (_DISTRICT_WORD, _DISTRICT_CODE):
+        for m in pattern.finditer(text):
+            if 1 <= int(m.group(1)) <= 28:
+                return f"{int(m.group(1)):02d}"
+    return None
+
+
 def _key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
@@ -102,9 +115,12 @@ def match_project(text: str, known_projects: list[str], hint: str | None = None)
         return None
     haystack = _key(text + " " + (hint or ""))
     keyed = {_key(p): p for p in known_projects if len(_key(p)) >= 4}
-    present = [k for k in keyed if k in haystack]
-    if present:
-        return keyed[max(present, key=len)]
+    # Portal pages also name nearby and same-developer projects, so the listing's own
+    # project is the one named most often. Ties go to the longer name ("Marina One
+    # Residences" over "Marina One").
+    counts = {k: haystack.count(k) for k in keyed if k in haystack}
+    if counts:
+        return keyed[max(counts, key=lambda k: (counts[k], len(k)))]
     candidates = [hint] if hint else []
     candidates += [line for line in text.splitlines() if line.strip()][:5]
     for cand in candidates:
@@ -124,7 +140,8 @@ def parse_listing(text: str, known_projects: list[str] | None = None) -> Listing
         "bathrooms": _first_int(_BATHS, text),
         "tenure": _tenure(text),
         "built_year": _first_int(_BUILT, text),
-        "district": f"{int(m.group(1)):02d}" if (m := _DISTRICT.search(text)) and 1 <= int(m.group(1)) <= 28 else None,
+        "district": _district(text),
+        "monthly_rent": _number(m.group(1)) if (m := _RENT.search(text)) else None,
         "postal": m.group(1) if (m := _POSTAL.search(text)) else None,
         "project": match_project(text, known_projects or [], hint),
         "url_hint": hint,

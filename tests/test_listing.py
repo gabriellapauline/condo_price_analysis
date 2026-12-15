@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from condo.listing import match_project, parse_listing
@@ -61,3 +63,18 @@ def test_project_match_prefers_longest_name_and_tolerates_typos():
     assert match_project("Marina One Residences, high floor", KNOWN + ["MARINA ONE"]) == "MARINA ONE RESIDENCES"
     assert match_project("Dleedon\nfor sale", KNOWN) == "D'LEEDON"
     assert match_project("Somewhere else entirely", KNOWN) is None
+
+
+def test_real_propertyguru_page():
+    """Text copied from a live PropertyGuru listing (agent details removed)."""
+    text = (Path(__file__).parent / "fixtures" / "propertyguru_forest_woods.txt").read_text()
+    nearby = ["IRWELL HILL RESIDENCES", "RIVERBANK AT FERNVALE", "THE TOPIARY", "SUNGLADE", "BOULEVARD 88"]
+    d = parse_listing(text, ["FOREST WOODS", *nearby])
+    assert d.project == "FOREST WOODS"
+    assert d.price == 1_200_000
+    assert d.area_sqft == 603
+    assert (d.bedrooms, d.bathrooms) == (2, 1)
+    assert d.tenure == "99-year leasehold"
+    assert d.built_year == 2021
+    assert d.district == "19"
+    assert d.monthly_rent == 3_000

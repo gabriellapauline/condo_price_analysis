@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -12,12 +13,11 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from condo import demo, geo, market, transactions, ura
-from condo.transactions import SEGMENTS, Source
-from dataclasses import replace
-
 from condo.analysis import Listing, analyse
 from condo.finance import Outcome, Purchase, Residency, profit_for_sale_prices, projected_price
+from condo.listing import parse_listing
 from condo.recommend import Label, recommend
+from condo.transactions import SEGMENTS, Source
 
 st.set_page_config(page_title="Condo price analysis", layout="wide")
 
@@ -207,16 +207,57 @@ def market_tab(df: pd.DataFrame) -> None:
 # ---------------------------------------------------------------- analyse tab
 
 
+def fill_from_listing(projects: list[str]) -> None:
+    """Button callback: runs before the widgets render, so it can set their values."""
+    details = parse_listing(st.session_state.get("listing_text", ""), projects)
+    st.session_state["listing_details"] = details
+    if details.project:
+        st.session_state["project"] = details.project
+    if details.price:
+        st.session_state["price"] = max(100_000, int(details.price))
+        st.session_state["downpayment"] = int(round(details.price * 0.25, -3))
+    if details.area_sqft:
+        st.session_state["area"] = max(200, int(details.area_sqft))
+    if details.monthly_rent:
+        st.session_state["rent"] = int(details.monthly_rent)
+
+
+def listing_section(projects: list[str]) -> None:
+    with st.expander("Paste a listing (PropertyGuru, 99.co, …)", expanded="listing_details" not in st.session_state):
+        st.caption("On the listing page press Cmd+A (Ctrl+A), Cmd+C, then paste here. Include the page URL if you like.")
+        st.text_area("Listing page text", key="listing_text", height=140, label_visibility="collapsed")
+        st.button("Fill in from listing", on_click=fill_from_listing, args=(projects,), type="primary")
+    details = st.session_state.get("listing_details")
+    if details is None:
+        return
+    facts = [
+        f"{details.bedrooms} bed" if details.bedrooms else None,
+        f"{details.bathrooms} bath" if details.bathrooms else None,
+        details.tenure,
+        f"built {details.built_year}" if details.built_year else None,
+        f"District {details.district}" if details.district else None,
+        f"tenanted at {money(details.monthly_rent)}/mo" if details.monthly_rent else None,
+    ]
+    filled = ", ".join(f for f in facts if f)
+    st.success(f"Filled in from the listing{': ' + filled if filled else ''}. Check the values below.")
+    labels = {"price": "asking price", "area_sqft": "size", "project": "a project with sales data"}
+    if details.missing:
+        st.warning("Couldn't find " + ", ".join(labels[m] for m in details.missing) + ". Enter it below.")
+
+
 def analyse_tab(df: pd.DataFrame) -> None:
-    st.caption("Enter a listing from PropertyGuru, 99.co or elsewhere. Pick its project to compare against actual sales.")
     projects = sorted(df.project.dropna().unique())
+    listing_section(projects)
     a, b, c = st.columns(3)
     with a:
         st.markdown("**The unit**")
-        project = st.selectbox("Project", projects, index=None, placeholder="Search projects with sales data")
-        price = st.number_input("Asking price ($)", min_value=100_000, value=1_500_000, step=10_000, key="price")
-        area_sqft = st.number_input("Size (sqft)", min_value=200, value=1_000, step=10, key="area")
-        rent = st.number_input("Expected monthly rent ($, 0 if you live in it)", min_value=0, value=0, step=100, key="rent")
+        # Defaults go through session state, not value=, because a pasted listing also sets these keys.
+        for key, default in (("project", None), ("price", 1_500_000), ("area", 1_000), ("rent", 0)):
+            st.session_state.setdefault(key, default)
+        project = st.selectbox("Project", projects, placeholder="Search projects with sales data", key="project")
+        price = st.number_input("Asking price ($)", min_value=100_000, step=10_000, key="price")
+        area_sqft = st.number_input("Size (sqft)", min_value=200, step=10, key="area")
+        rent = st.number_input("Expected monthly rent ($, 0 if you live in it)", min_value=0, step=100, key="rent")
         maintenance = st.number_input("Monthly maintenance fee ($)", min_value=0, value=350, step=10, key="maintenance")
         property_tax = st.number_input("Annual property tax ($)", min_value=0, value=2_000, step=100, key="property_tax")
     with b:
