@@ -9,13 +9,27 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from enum import StrEnum
 from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
 
 import pandas as pd
 
+from .paths import data_dir
+
 SQFT_PER_SQM = 10.7639
+
+class Source(StrEnum):
+    URA = "ura"  # Data Service API: authoritative, refreshed as a whole
+    CSV = "csv"  # file exports: accumulate, one import per distinct file
+    DEMO = "demo"  # synthetic, refreshed as a whole
+
+    @property
+    def replaces_on_save(self) -> bool:
+        """Whether saving this source swaps out its earlier rows instead of adding to them."""
+        return self is not Source.CSV
+
 
 COLUMNS: dict[str, str] = {
     "project": "string",
@@ -31,7 +45,7 @@ COLUMNS: dict[str, str] = {
     "contract_date": "datetime64[ns]",  # first of the contract month
     "lat": "float64",
     "lon": "float64",
-    "source": "string",  # ura / csv / demo
+    "source": "string",  # a Source value, stamped by save()
 }
 
 _FLOOR = re.compile(r"^\s*(B?\d+)\s*(?:to|-)\s*(B?\d+)\s*$", re.IGNORECASE)
@@ -67,12 +81,6 @@ def normalize(df: pd.DataFrame) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
-def data_dir() -> Path:
-    path = Path(os.environ.get("CONDO_DATA_DIR", "data"))
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
 def store_path() -> Path:
     return data_dir() / "transactions.parquet"
 
@@ -93,25 +101,24 @@ def load() -> pd.DataFrame:
     identical-looking sales in one month can be genuinely separate deals.
     """
     df = _read()
-    ura_dates = df.contract_date[df.source == "ura"]
+    ura_dates = df.contract_date[df.source == Source.URA]
     if ura_dates.empty:
         return df
-    covered = (df.source == "csv") & df.contract_date.between(ura_dates.min(), ura_dates.max())
+    covered = (df.source == Source.CSV) & df.contract_date.between(ura_dates.min(), ura_dates.max())
     return df[~covered].reset_index(drop=True)
 
 
-def save(df: pd.DataFrame, *, replace_source: str | None = None) -> pd.DataFrame:
-    """Add rows to the local store.
+def save(df: pd.DataFrame, source: Source) -> pd.DataFrame:
+    """Stamp rows with their source and add them to the local store.
 
-    replace_source drops existing rows from that source first, so a refresh
-    of the same feed replaces rather than accumulates. Without it rows are appended,
-    so callers importing files must guard against importing the same file twice
-    (see import_once).
+    A source that replaces on save (URA, demo) swaps out its earlier rows, so a refresh
+    never accumulates. CSV rows are appended, so callers importing files must guard
+    against importing the same file twice (see import_once).
     """
     existing = _read()
-    if replace_source is not None:
-        existing = existing[existing.source != replace_source]
-    merged = pd.concat([existing, normalize(df)], ignore_index=True)
+    if source.replaces_on_save:
+        existing = existing[existing.source != source]
+    merged = pd.concat([existing, normalize(df.assign(source=source.value))], ignore_index=True)
     _write(merged)
     return merged
 
@@ -125,13 +132,13 @@ def import_once(data: bytes, parse: Callable[[BytesIO], pd.DataFrame]) -> int | 
     if marker.exists():
         return None
     df = parse(BytesIO(data))
-    save(df)
+    save(df, Source.CSV)
     marker.parent.mkdir(exist_ok=True)
     marker.touch()
     return len(df)
 
 
-def remove_source(source: str) -> pd.DataFrame:
+def remove_source(source: Source) -> pd.DataFrame:
     """Delete every row from one source and return what is left."""
     kept = _read()
     kept = kept[kept.source != source].reset_index(drop=True)

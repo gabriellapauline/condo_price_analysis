@@ -1,6 +1,7 @@
 import pandas as pd
 import pytest
 
+from condo.transactions import Source
 from condo import demo, market, transactions, ura
 from condo.finance import Purchase, evaluate, breakeven_appreciation, projected_price
 from condo.recommend import recommend
@@ -48,8 +49,8 @@ def test_csv_import(tmp_path):
 
 def test_store_is_idempotent(tmp_path, monkeypatch):
     monkeypatch.setenv("CONDO_DATA_DIR", str(tmp_path))
-    first = transactions.save(demo.generate(), replace_source="demo")
-    second = transactions.save(demo.generate(), replace_source="demo")
+    first = transactions.save(demo.generate(), Source.DEMO)
+    second = transactions.save(demo.generate(), Source.DEMO)
     assert len(first) == len(second) > 0
 
 

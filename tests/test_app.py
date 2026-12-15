@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from condo.transactions import Source
 from condo import demo, geo, transactions, ura
 
 APP = str(Path(__file__).parents[1] / "app" / "streamlit_app.py")
@@ -12,7 +13,7 @@ APP = str(Path(__file__).parents[1] / "app" / "streamlit_app.py")
 @pytest.fixture
 def demo_store(tmp_path, monkeypatch):
     monkeypatch.setenv("CONDO_DATA_DIR", str(tmp_path))
-    transactions.save(demo.generate(), replace_source="demo")
+    transactions.save(demo.generate(), Source.DEMO)
 
 
 def test_empty_store_points_to_data_tab(tmp_path, monkeypatch):
@@ -62,7 +63,7 @@ def test_growth_outside_input_range_does_not_crash(tmp_path, monkeypatch):
          "area_sqm": 100.0, "price": 1_000_000 * 1.6 ** (i / 12), "contract_date": m, "floor_range": "06-10"}
         for i, m in enumerate(months) for _ in range(3)
     ]
-    transactions.save(pd.DataFrame(rows), replace_source="demo")
+    transactions.save(pd.DataFrame(rows), Source.DEMO)
     at = AppTest.from_file(APP, default_timeout=60).run()
     at.selectbox[0].select("BOOM").run()
     assert not at.exception
@@ -129,7 +130,7 @@ def test_market_tab_handles_one_month_of_sales_with_unknown_segment(tmp_path, mo
     rows = [{"project": f"P{i}", "district": "05", "market_segment": None if i % 2 else "OCR", "property_type": "Condominium",
              "type_of_sale": "Resale", "area_sqm": 100.0, "price": 1_500_000.0, "contract_date": pd.Timestamp("2025-03-01")}
             for i in range(6)]
-    transactions.save(pd.DataFrame(rows), replace_source="demo")
+    transactions.save(pd.DataFrame(rows), Source.DEMO)
     at = AppTest.from_file(APP, default_timeout=60).run()
     assert not at.exception
     assert dict((m.label, m.value) for m in at.metric)["Transactions"] == "6"

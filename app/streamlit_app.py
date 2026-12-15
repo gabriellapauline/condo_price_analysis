@@ -12,6 +12,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from condo import demo, geo, market, transactions, ura
+from condo.transactions import Source
 from dataclasses import replace
 
 from condo.finance import (Outcome, Purchase, Residency, breakeven_appreciation, evaluate, profit_for_sale_prices,
@@ -90,7 +91,7 @@ def data_tab(df: pd.DataFrame) -> None:
             try:
                 with st.spinner("Fetching from URA (4 batches)…"):
                     fetched = ura.fetch_all(key)
-                    transactions.save(fetched, replace_source="ura")
+                    transactions.save(fetched, Source.URA)
                 flash("success", f"Loaded {len(fetched):,} transactions from URA.")
             except Exception as exc:  # surface any network/API failure to the user
                 flash("error", f"URA fetch failed: {exc}")
@@ -113,11 +114,11 @@ def data_tab(df: pd.DataFrame) -> None:
         st.markdown("**Demo data** (synthetic)")
         st.caption("Invented projects with simulated prices, for trying the app.")
         if st.button("Load demo data"):
-            transactions.save(demo.generate(), replace_source="demo")
+            transactions.save(demo.generate(), Source.DEMO)
             flash("success", "Demo data loaded.")
             st.rerun()
-        if (df.source == "demo").any() and st.button("Remove demo data"):
-            transactions.remove_source("demo")
+        if (df.source == Source.DEMO).any() and st.button("Remove demo data"):
+            transactions.remove_source(Source.DEMO)
             flash("success", "Demo data removed.")
             st.rerun()
 
@@ -430,7 +431,7 @@ def location_section(df: pd.DataFrame, project: str | None) -> None:
 
 st.title("Condo price analysis")
 df = load_store(store_mtime())
-if (df.source == "demo").any():
+if (df.source == Source.DEMO).any():
     st.warning("Demo data loaded: these projects and prices are synthetic. Load URA data in the Data tab for real analysis.")
 
 tabs = st.tabs(["Analyse a unit", "Market", "Data"])

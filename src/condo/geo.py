@@ -12,6 +12,8 @@ from functools import cache
 import pandas as pd
 import requests
 
+from .paths import data_dir
+
 HEADERS = {"User-Agent": "condo-price-analysis/0.1"}
 ONEMAP_SEARCH = "https://www.onemap.gov.sg/api/common/elastic/search"
 NOMINATIM = "https://nominatim.openstreetmap.org/search"
@@ -164,8 +166,6 @@ def _overpass(query: str) -> list[dict]:
 
 def nearby_amenities(lat: float, lon: float, radius_m: int = 1500) -> pd.DataFrame:
     """Amenities within radius_m of a point, nearest first. Cached on disk per point."""
-    from .transactions import data_dir
-
     key = hashlib.sha1(f"{lat:.5f},{lon:.5f},{radius_m}".encode()).hexdigest()[:16]
     cache_file = data_dir() / "amenities" / f"{key}.json"
     if cache_file.exists():

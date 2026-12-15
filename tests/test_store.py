@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from condo import demo, transactions, ura
+from condo.transactions import Source
 
 
 @pytest.fixture(autouse=True)
@@ -12,28 +13,28 @@ def store_dir(tmp_path, monkeypatch):
     return tmp_path
 
 
-def sales(source, **kw):
+def sales(**kw):
     row = {"project": "P", "street": "S", "district": "05", "area_sqm": 100.0, "price": 1_000_000.0,
-           "contract_date": pd.Timestamp("2024-03-01"), "floor_range": "06-10", "source": source}
+           "contract_date": pd.Timestamp("2024-03-01"), "floor_range": "06-10"}
     return pd.DataFrame([row | kw])
 
 
 def test_remove_source_keeps_the_other_sources():
-    transactions.save(demo.generate(), replace_source="demo")
-    transactions.save(sales("csv"))
-    left = transactions.remove_source("demo")
+    transactions.save(demo.generate(), Source.DEMO)
+    transactions.save(sales(), Source.CSV)
+    left = transactions.remove_source(Source.DEMO)
     assert set(left.source) == {"csv"}
     assert set(transactions.load().source) == {"csv"}
 
 
 def test_remove_only_source_leaves_a_loadable_empty_store():
-    transactions.save(demo.generate(), replace_source="demo")
-    assert transactions.remove_source("demo").empty
+    transactions.save(demo.generate(), Source.DEMO)
+    assert transactions.remove_source(Source.DEMO).empty
     assert transactions.load().empty
 
 
 def test_failed_write_leaves_the_existing_store_intact(monkeypatch):
-    transactions.save(sales("csv"))
+    transactions.save(sales(), Source.CSV)
     before = transactions.load()
 
     def crash(self, path, *a, **kw):
@@ -43,18 +44,18 @@ def test_failed_write_leaves_the_existing_store_intact(monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(pd.DataFrame, "to_parquet", crash)
         with pytest.raises(OSError):
-            transactions.save(sales("csv", price=2_000_000.0))
+            transactions.save(sales(price=2_000_000.0), Source.CSV)
     pd.testing.assert_frame_equal(transactions.load(), before)
 
 
 def test_identical_sales_are_kept_as_separate_rows():
-    transactions.save(pd.concat([sales("csv"), sales("csv")]))
+    transactions.save(pd.concat([sales(), sales()]), Source.CSV)
     assert len(transactions.load()) == 2
 
 
 def test_refreshing_a_replace_source_replaces_it():
-    transactions.save(sales("ura"), replace_source="ura")
-    transactions.save(sales("ura", price=2_000_000.0), replace_source="ura")
+    transactions.save(sales(), Source.URA)
+    transactions.save(sales(price=2_000_000.0), Source.URA)
     assert transactions.load().price.tolist() == [2_000_000.0]
 
 
@@ -79,15 +80,15 @@ def test_a_different_csv_is_still_imported():
 
 
 def test_ura_data_is_authoritative_inside_its_date_range():
-    inside = sales("csv", contract_date=pd.Timestamp("2024-03-01"), price=1.0e6)
-    outside = sales("csv", contract_date=pd.Timestamp("2023-01-01"), price=2.0e6)
-    api = pd.concat([sales("ura", contract_date=pd.Timestamp("2024-01-01")), sales("ura", contract_date=pd.Timestamp("2024-06-01"))])
-    transactions.save(pd.concat([inside, outside]))
-    transactions.save(api, replace_source="ura")
+    inside = sales(contract_date=pd.Timestamp("2024-03-01"), price=1.0e6)
+    outside = sales(contract_date=pd.Timestamp("2023-01-01"), price=2.0e6)
+    api = pd.concat([sales(contract_date=pd.Timestamp("2024-01-01")), sales(contract_date=pd.Timestamp("2024-06-01"))])
+    transactions.save(pd.concat([inside, outside]), Source.CSV)
+    transactions.save(api, Source.URA)
     seen = transactions.load()
     assert sorted(seen[seen.source == "csv"].price) == [2.0e6]
     assert (seen.source == "ura").sum() == 2
-    transactions.remove_source("ura")  # CSV rows come back once the API data is gone
+    transactions.remove_source(Source.URA)  # CSV rows come back once the API data is gone
     assert len(transactions.load()) == 2
 
 

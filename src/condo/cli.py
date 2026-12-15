@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from . import demo, transactions, ura
+from .transactions import Source
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,13 +29,13 @@ def main(argv: list[str] | None = None) -> int:
         if not args.access_key:
             parser.error("pass --access-key or set URA_ACCESS_KEY")
         df = ura.fetch_all(args.access_key, progress=lambda b: print(f"batch {b}/4", file=sys.stderr))
-        store = transactions.save(df, replace_source="ura")
+        store = transactions.save(df, Source.URA)
     elif args.command == "import-csv":
         imported = transactions.import_once(Path(args.path).read_bytes(), ura.read_csv)
         print("already imported, nothing changed" if imported is None else f"imported {imported:,} rows", file=sys.stderr)
         store = transactions.load()
     elif args.command == "demo":
-        store = transactions.save(demo.generate(), replace_source="demo")
+        store = transactions.save(demo.generate(), Source.DEMO)
     else:
         store = transactions.load()
     counts = store.groupby("source").size().to_dict() if len(store) else {}

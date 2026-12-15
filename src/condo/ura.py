@@ -84,7 +84,6 @@ def parse_projects(projects: list[dict]) -> pd.DataFrame:
                     "contract_date": _contract_date(t["contractDate"]),
                     "lat": lat,
                     "lon": lon,
-                    "source": "ura",
                 }
             )
     return pd.DataFrame(rows)
@@ -151,5 +150,4 @@ def read_csv(path: str | Path) -> pd.DataFrame:
         df["contract_date"] = parsed.fillna(fallback)
     if "district" in df:
         df["district"] = df["district"].astype(str).str.extract(r"(\d+)")[0].str.zfill(2)
-    df["source"] = "csv"
     return df

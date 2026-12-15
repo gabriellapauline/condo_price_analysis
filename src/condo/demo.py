@@ -1,6 +1,6 @@
 """Synthetic transactions so the app runs without a URA key. Not real data.
 
-Project names are invented. Every row is tagged source="demo" and the UI says so.
+Project names are invented. The store tags every row source="demo" and the UI says so.
 """
 
 from __future__ import annotations
@@ -48,7 +48,6 @@ def generate(seed: int = 42, start: str = "2020-01-01", end: str = "2025-12-01")
                         "contract_date": month,
                         "lat": lat,
                         "lon": lon,
-                        "source": "demo",
                     }
                 )
     return pd.DataFrame(rows)
