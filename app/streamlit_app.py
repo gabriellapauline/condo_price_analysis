@@ -19,6 +19,7 @@ from condo.recommend import recommend
 
 st.set_page_config(page_title="Condo price analysis", layout="wide")
 
+DEFAULT_GROWTH_PCT = 2.0  # used when there is no history and no input
 SERIES = ["#257de0", "#f47230", "#00b894"]  # validated categorical slots 1-3
 SEQUENTIAL = "Blues"
 GOOD, BAD = "#008a17", "#ec4647"
@@ -183,16 +184,19 @@ def analyse_tab(df: pd.DataFrame) -> None:
     with a:
         st.markdown("**The unit**")
         project = st.selectbox("Project", projects, index=None, placeholder="Search projects with sales data")
-        price = st.number_input("Asking price ($)", min_value=100_000, value=1_500_000, step=10_000)
-        area_sqft = st.number_input("Size (sqft)", min_value=200, value=1_000, step=10)
-        rent = st.number_input("Expected monthly rent ($, 0 if you live in it)", min_value=0, value=0, step=100)
-        maintenance = st.number_input("Monthly maintenance fee ($)", min_value=0, value=350, step=10)
-        property_tax = st.number_input("Annual property tax ($)", min_value=0, value=2_000, step=100)
+        price = st.number_input("Asking price ($)", min_value=100_000, value=1_500_000, step=10_000, key="price")
+        area_sqft = st.number_input("Size (sqft)", min_value=200, value=1_000, step=10, key="area")
+        rent = st.number_input("Expected monthly rent ($, 0 if you live in it)", min_value=0, value=0, step=100, key="rent")
+        maintenance = st.number_input("Monthly maintenance fee ($)", min_value=0, value=350, step=10, key="maintenance")
+        property_tax = st.number_input("Annual property tax ($)", min_value=0, value=2_000, step=100, key="property_tax")
     with b:
         st.markdown("**Financing**")
-        downpayment = st.number_input("Downpayment ($)", min_value=0, max_value=int(price), value=int(price * 0.25), step=10_000)
-        rate = st.number_input("Mortgage interest rate (%/yr)", min_value=0.0, max_value=15.0, value=2.8, step=0.05)
-        tenure = st.slider("Loan tenure (years)", 5, 35, 30)
+        # Stable key and no dynamic bounds: a changing max_value or default would reset the widget.
+        # An oversized downpayment is rejected by Purchase and shown as an error below.
+        st.session_state.setdefault("downpayment", 375_000)
+        downpayment = st.number_input("Downpayment ($)", min_value=0, step=10_000, key="downpayment")
+        rate = st.number_input("Mortgage interest rate (%/yr)", min_value=0.0, max_value=15.0, value=2.8, step=0.05, key="rate")
+        tenure = st.slider("Loan tenure (years)", 5, 35, 30, key="tenure")
         residency = st.selectbox("Buyer", list(Residency), format_func=lambda r: r.value)
         nth = st.selectbox(
             "This will be your…", [1, 2, 3], format_func=lambda n: ["1st property", "2nd property", "3rd+ property"][n - 1],
@@ -203,14 +207,20 @@ def analyse_tab(df: pd.DataFrame) -> None:
                                        help="Age + loan tenure above 65 lowers the maximum loan-to-value.")
     with c:
         st.markdown("**Holding plan**")
-        holding = st.slider("Holding period (years)", 1.0, 20.0, 5.0, step=0.5,
+        holding = st.slider("Holding period (years)", 1.0, 20.0, 5.0, step=0.5, key="holding",
                             help="Seller's Stamp Duty applies if you sell within 4 years (16/12/8/4%).")
-        selling_cost = st.number_input("Selling costs (% of sale price)", min_value=0.0, max_value=5.0, value=2.0, step=0.1)
+        selling_cost = st.number_input("Selling costs (% of sale price)", min_value=0.0, max_value=5.0, value=2.0, step=0.1, key="selling_cost")
         growth = market.growth_estimate(df, project) if len(df) else None
-        default_growth = round(growth.mean * 100, 1) if growth else 2.0
         if growth:
             st.caption(f"History ({growth.level}, {growth.quarters} quarters): {growth.mean:.1%}/yr average, {growth.std:.1%} volatility.")
-        appreciation = st.number_input("Expected price growth (%/yr)", min_value=-20.0, max_value=30.0, value=default_growth, step=0.1)
+        # Blank means "use the historical estimate". Leaving it blank also means a project change
+        # cannot clobber a number the user typed, and out-of-range history cannot crash the widget.
+        growth_input = st.number_input(
+            "Expected price growth (%/yr)", min_value=-20.0, max_value=30.0, value=None, step=0.1, key="growth",
+            placeholder=f"{growth.mean * 100:.1f} (history)" if growth else "2.0 (default)",
+            help="Leave blank to use the historical average for the selected project.",
+        )
+        appreciation = growth_input if growth_input is not None else (growth.mean * 100 if growth else DEFAULT_GROWTH_PCT)
 
     try:
         p = Purchase(
