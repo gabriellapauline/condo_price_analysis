@@ -23,7 +23,7 @@ DEFAULT_GROWTH_PCT = 2.0  # used when there is no history and no input
 SERIES = ["#257de0", "#f47230", "#00b894"]  # validated categorical slots 1-3
 SEQUENTIAL = "Blues"
 GOOD, BAD = "#008a17", "#ec4647"
-SEGMENT_COLORS = dict(zip(["CCR", "RCR", "OCR"], SERIES))
+SEGMENT_COLORS = dict(zip(["CCR", "RCR", "OCR"], SERIES)) | {"Unknown": "#8a8a8a"}
 
 
 def money(x: float) -> str:
@@ -130,14 +130,19 @@ def data_tab(df: pd.DataFrame) -> None:
 
 
 def market_tab(df: pd.DataFrame) -> None:
+    df = df.assign(market_segment=df.market_segment.fillna("Unknown"))  # keep rows with no segment filterable
     f1, f2, f3, f4 = st.columns(4)
     types = sorted(df.property_type.dropna().unique())
     chosen_types = f1.multiselect("Property type", types, default=[t for t in types if "ondo" in t or "partment" in t] or types)
-    segments = f2.multiselect("Market segment", ["CCR", "RCR", "OCR"], default=["CCR", "RCR", "OCR"])
+    segments = f2.multiselect("Market segment", list(SEGMENT_COLORS), default=list(SEGMENT_COLORS))
     sales = sorted(df.type_of_sale.dropna().unique())
     chosen_sales = f3.multiselect("Type of sale", sales, default=sales)
     lo, hi = df.contract_date.min().date(), df.contract_date.max().date()
-    period = f4.slider("Contract date", lo, hi, (lo, hi), format="MMM YYYY")
+    if lo < hi:
+        period = f4.slider("Contract date", lo, hi, (lo, hi), format="MMM YYYY")
+    else:  # a slider needs min < max; all sales fall in one month
+        period = (lo, hi)
+        f4.caption(f"All sales are in {lo:%b %Y}.")
 
     view = df[
         df.property_type.isin(chosen_types)

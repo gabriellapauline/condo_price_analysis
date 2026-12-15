@@ -122,3 +122,14 @@ def test_geocoder_is_not_called_again_on_rerun(demo_store, monkeypatch):
     at.number_input(key="price").set_value(1_700_000).run()
     assert not at.exception
     assert calls == ["unique query for cache test"]
+
+
+def test_market_tab_handles_one_month_of_sales_with_unknown_segment(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONDO_DATA_DIR", str(tmp_path))
+    rows = [{"project": f"P{i}", "district": "05", "market_segment": None if i % 2 else "OCR", "property_type": "Condominium",
+             "type_of_sale": "Resale", "area_sqm": 100.0, "price": 1_500_000.0, "contract_date": pd.Timestamp("2025-03-01")}
+            for i in range(6)]
+    transactions.save(pd.DataFrame(rows), replace_source="demo")
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert not at.exception
+    assert dict((m.label, m.value) for m in at.metric)["Transactions"] == "6"
