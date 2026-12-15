@@ -30,3 +30,13 @@ def test_analyse_unit_on_demo_data(demo_store):
     assert any(v.split(" ", 1)[1] in {"Favourable", "Marginal", "Unfavourable"} for v in verdicts if " " in v)
     labels = [m.label for m in at.metric]
     assert "Chance of profit" in labels and "Breakeven growth" in labels
+
+
+def test_ltv_warning_names_cap_and_reason(demo_store):
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.selectbox[0].select("DEMO Tampines Grove")
+    at.selectbox[2].select(2)  # 2nd property
+    at.run()
+    assert not at.exception
+    text = " ".join(w.value for w in at.warning)
+    assert "45% cap" in text and "second housing loan" in text

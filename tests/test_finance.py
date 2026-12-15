@@ -10,6 +10,7 @@ from condo.finance import (
     breakeven_appreciation,
     bsd,
     evaluate,
+    ltv_cap,
     irr_annual,
     monthly_installment,
     outstanding_balance,
@@ -82,6 +83,7 @@ def test_selling_inside_ssd_window_costs_more():
 def test_ltv_flag_and_validation():
     assert base(downpayment=300_000).ltv_exceeded
     assert not base().ltv_exceeded
+    assert base(downpayment=375_000).min_cash_downpayment == pytest.approx(75_000)
     with pytest.raises(ValueError):
         base(downpayment=2_000_000)
 
@@ -102,3 +104,40 @@ def test_irr_is_negative_not_nan_for_a_losing_sale():
 def test_irr_is_nan_only_without_sign_change():
     assert math.isnan(irr_annual([-100.0, -5.0, -5.0]))
     assert irr_annual([-100.0] + [0.0] * 11 + [110.0]) == pytest.approx(0.10, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "loans, tenure, age, ltv, min_cash",
+    [
+        (1, 30, 35, 0.75, 0.05),
+        (2, 30, 35, 0.45, 0.25),
+        (3, 25, 30, 0.35, 0.25),
+        (5, 25, 30, 0.35, 0.25),
+        (1, 35, 30, 0.55, 0.25),  # tenure over 30
+        (1, 30, 40, 0.55, 0.25),  # age + tenure over 65
+        (1, 25, 40, 0.75, 0.05),  # exactly 65 is still standard
+        (2, 35, 30, 0.25, 0.25),
+        (3, 30, 50, 0.15, 0.25),
+    ],
+)
+def test_ltv_cap_follows_mas_table(loans, tenure, age, ltv, min_cash):
+    cap = ltv_cap(loans, tenure, age)
+    assert cap.ltv == ltv
+    assert cap.min_cash_rate == min_cash
+
+
+def test_second_property_needs_larger_downpayment():
+    first = base(downpayment=375_000)  # 25% down on a 1.5m unit
+    second = base(downpayment=375_000, nth_property=2)
+    assert not first.ltv_exceeded
+    assert second.ltv_exceeded
+    assert second.min_downpayment == pytest.approx(1_500_000 * 0.55)
+    assert "second" in second.ltv_limit.reason
+
+
+def test_long_tenure_lowers_the_cap_and_says_why():
+    p = base(downpayment=375_000, loan_tenure_years=35)
+    assert p.ltv_exceeded
+    assert p.ltv_limit.ltv == 0.55
+    assert "tenure over 30" in p.ltv_limit.reason
+    assert "age" in base(borrower_age=45).ltv_limit.reason

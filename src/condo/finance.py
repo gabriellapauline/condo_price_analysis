@@ -13,9 +13,6 @@ from enum import Enum
 
 import numpy as np
 
-MAX_LTV = 0.75  # first housing loan, no outstanding loans
-
-
 class Residency(str, Enum):
     SC = "Singapore Citizen"
     PR = "Permanent Resident"
@@ -65,6 +62,41 @@ def ssd_rate(holding_years: float) -> float:
     return 0.0
 
 
+# MAS maximum loan-to-value for individual borrowers with bank loans, by number of
+# housing loans (1st, 2nd, 3rd or later). The second row applies when the loan
+# tenure exceeds 30 years or borrower age + tenure exceeds 65.
+LTV_STANDARD: tuple[float, float, float] = (0.75, 0.45, 0.35)
+LTV_REDUCED: tuple[float, float, float] = (0.55, 0.25, 0.15)
+MAX_STANDARD_TENURE = 30
+MAX_AGE_PLUS_TENURE = 65
+MIN_CASH_AT_TOP_LTV = 0.05  # of price, when LTV is 75%
+MIN_CASH_OTHERWISE = 0.25
+
+
+@dataclass(frozen=True)
+class LtvCap:
+    ltv: float
+    min_cash_rate: float  # minimum share of the price paid in cash (not CPF)
+    reason: str
+
+
+def ltv_cap(housing_loans: int, tenure_years: int, borrower_age: int) -> LtvCap:
+    """Maximum LTV and minimum cash downpayment, with the rule that set them."""
+    tier = min(max(housing_loans, 1), 3) - 1
+    ordinal = ("first", "second", "third or later")[tier]
+    long_tenure = tenure_years > MAX_STANDARD_TENURE
+    old = borrower_age + tenure_years > MAX_AGE_PLUS_TENURE
+    reduced = long_tenure or old
+    ltv = (LTV_REDUCED if reduced else LTV_STANDARD)[tier]
+    reason = f"{ordinal} housing loan"
+    if long_tenure:
+        reason += f", tenure over {MAX_STANDARD_TENURE} years"
+    if old:
+        reason += f", age {borrower_age} + tenure {tenure_years} exceeds {MAX_AGE_PLUS_TENURE}"
+    min_cash = MIN_CASH_AT_TOP_LTV if ltv == LTV_STANDARD[0] else MIN_CASH_OTHERWISE
+    return LtvCap(ltv=ltv, min_cash_rate=min_cash, reason=reason)
+
+
 def monthly_installment(principal: float, annual_rate: float, years: int) -> float:
     n = years * 12
     if principal <= 0:
@@ -96,7 +128,8 @@ class Purchase:
     annual_appreciation: float  # expected price growth, 0.03 == 3%/yr
     loan_tenure_years: int = 30
     residency: Residency = Residency.SC
-    nth_property: int = 1
+    nth_property: int = 1  # also taken as the number of housing loans for the LTV cap
+    borrower_age: int = 35
     monthly_rent: float = 0.0
     monthly_maintenance: float = 0.0
     annual_property_tax: float = 0.0
@@ -112,6 +145,8 @@ class Purchase:
             raise ValueError("holding period must be positive")
         if self.loan_tenure_years <= 0:
             raise ValueError("loan tenure must be positive")
+        if self.borrower_age <= 0:
+            raise ValueError("borrower age must be positive")
 
     @property
     def loan(self) -> float:
@@ -122,8 +157,21 @@ class Purchase:
         return max(1, round(self.holding_years * 12))
 
     @property
+    def ltv_limit(self) -> LtvCap:
+        return ltv_cap(self.nth_property, self.loan_tenure_years, self.borrower_age)
+
+    @property
+    def min_downpayment(self) -> float:
+        """Smallest total downpayment the cap allows."""
+        return self.price * (1 - self.ltv_limit.ltv)
+
+    @property
+    def min_cash_downpayment(self) -> float:
+        return self.price * self.ltv_limit.min_cash_rate
+
+    @property
     def ltv_exceeded(self) -> bool:
-        return self.loan > self.price * MAX_LTV + 1e-6
+        return self.loan > self.price * self.ltv_limit.ltv + 1e-6
 
 
 @dataclass(frozen=True)

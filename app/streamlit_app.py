@@ -14,7 +14,7 @@ import streamlit as st
 from condo import demo, geo, market, transactions, ura
 from dataclasses import replace
 
-from condo.finance import MAX_LTV, Purchase, Residency, breakeven_appreciation, evaluate
+from condo.finance import Purchase, Residency, breakeven_appreciation, evaluate
 from condo.recommend import recommend
 
 st.set_page_config(page_title="Condo price analysis", layout="wide")
@@ -194,7 +194,13 @@ def analyse_tab(df: pd.DataFrame) -> None:
         rate = st.number_input("Mortgage interest rate (%/yr)", min_value=0.0, max_value=15.0, value=2.8, step=0.05)
         tenure = st.slider("Loan tenure (years)", 5, 35, 30)
         residency = st.selectbox("Buyer", list(Residency), format_func=lambda r: r.value)
-        nth = st.selectbox("This will be your…", [1, 2, 3], format_func=lambda n: ["1st property", "2nd property", "3rd+ property"][n - 1])
+        nth = st.selectbox(
+            "This will be your…", [1, 2, 3], format_func=lambda n: ["1st property", "2nd property", "3rd+ property"][n - 1],
+            help="Sets ABSD and the loan cap. We assume it is also your count of outstanding housing loans, "
+                 "including this one. If you own more properties than you have loans on, the loan cap here is too strict.",
+        )
+        borrower_age = st.number_input("Borrower age", min_value=21, max_value=75, value=35, step=1,
+                                       help="Age + loan tenure above 65 lowers the maximum loan-to-value.")
     with c:
         st.markdown("**Holding plan**")
         holding = st.slider("Holding period (years)", 1.0, 20.0, 5.0, step=0.5,
@@ -209,7 +215,7 @@ def analyse_tab(df: pd.DataFrame) -> None:
     try:
         p = Purchase(
             price=price, downpayment=downpayment, annual_interest_rate=rate / 100, holding_years=holding,
-            annual_appreciation=appreciation / 100, loan_tenure_years=tenure, residency=residency, nth_property=nth,
+            annual_appreciation=appreciation / 100, loan_tenure_years=tenure, residency=residency, nth_property=nth, borrower_age=int(borrower_age),
             monthly_rent=rent, monthly_maintenance=maintenance, annual_property_tax=property_tax,
             selling_cost_rate=selling_cost / 100,
         )
@@ -217,7 +223,16 @@ def analyse_tab(df: pd.DataFrame) -> None:
         st.error(str(exc))
         return
     if p.ltv_exceeded:
-        st.warning(f"Loan is {p.loan / p.price:.0%} of price. Banks lend at most {MAX_LTV:.0%} on a first housing loan, so you'd need at least {money(p.price * (1 - MAX_LTV))} down.")
+        cap = p.ltv_limit
+        st.warning(
+            f"Loan is {p.loan / p.price:.0%} of price, above the {cap.ltv:.0%} cap for a {cap.reason}. "
+            f"You would need at least {money(p.min_downpayment)} down, of which {money(p.min_cash_downpayment)} must be cash."
+        )
+    else:
+        st.caption(
+            f"Loan cap {p.ltv_limit.ltv:.0%} ({p.ltv_limit.reason}). "
+            f"Minimum cash downpayment {money(p.min_cash_downpayment)}; CPF/cash split beyond that is not modelled."
+        )
 
     outcome = evaluate(p)
     be = breakeven_appreciation(p)
