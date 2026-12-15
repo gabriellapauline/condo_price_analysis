@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from condo import demo, transactions, ura
+from condo import demo, geo, transactions, ura
 
 APP = str(Path(__file__).parents[1] / "app" / "streamlit_app.py")
 
@@ -104,3 +104,21 @@ def test_env_ura_key_is_not_sent_to_the_browser(tmp_path, monkeypatch):
     rendered = " ".join(str(e.value) for e in at.main if hasattr(e, "value"))
     assert "secret-key-123" not in rendered
     assert any("Key configured from environment" in c.value for c in at.caption)
+
+
+def test_geocoder_is_not_called_again_on_rerun(demo_store, monkeypatch):
+    calls = []
+
+    def fake_geocode(query, limit=5):
+        calls.append(query)
+        return [geo.Place("Somewhere", "1 Somewhere Road", "000000", 1.30, 103.80)]
+
+    monkeypatch.setattr(geo, "geocode", fake_geocode)
+    monkeypatch.setattr(geo, "nearby_amenities", lambda lat, lon, radius_m=1500: pd.DataFrame(
+        columns=["category", "name", "lat", "lon", "distance_m"]))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.text_input(key="location_query").set_value("unique query for cache test").run()
+    at.number_input(key="price").set_value(1_600_000).run()
+    at.number_input(key="price").set_value(1_700_000).run()
+    assert not at.exception
+    assert calls == ["unique query for cache test"]

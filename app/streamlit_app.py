@@ -53,9 +53,10 @@ def store_mtime() -> float:
     return path.stat().st_mtime if path.exists() else 0.0
 
 
-@st.cache_data(show_spinner="Looking up nearby amenities…")
-def amenities_for(lat: float, lon: float) -> pd.DataFrame:
-    return geo.nearby_amenities(lat, lon)
+@st.cache_data(ttl=24 * 3600, show_spinner="Searching the map…")
+def geocode(query: str) -> list[geo.Place]:
+    """Cached so Streamlit reruns do not hit the geocoder (Nominatim allows ~1 request/second)."""
+    return geo.geocode(query)
 
 
 # ---------------------------------------------------------------- data tab
@@ -379,11 +380,13 @@ def location_section(df: pd.DataFrame, project: str | None) -> None:
     st.divider()
     st.subheader("Location")
     known = df[(df.project == project) & df.lat.notna()].tail(1) if project else df.iloc[0:0]
-    query = st.text_input("Look up address, postal code or project", value="" if len(known) else (project or ""))
+    typed = st.text_input("Look up address, postal code or project", key="location_query",
+                          help="Leave blank to use the selected project's own coordinates.")
+    query = typed or ("" if len(known) else (project or ""))
     lat = lon = None
     if query:
         try:
-            places = geo.geocode(query)
+            places = geocode(query)
         except Exception as exc:  # network boundary
             st.error(f"Geocoding failed: {exc}")
             return
@@ -398,7 +401,8 @@ def location_section(df: pd.DataFrame, project: str | None) -> None:
         st.caption("Pick a project with coordinates or type an address to see nearby MRT stations, schools and amenities.")
         return
     try:
-        amenities = amenities_for(round(lat, 5), round(lon, 5))
+        with st.spinner("Looking up nearby amenities…"):
+            amenities = geo.nearby_amenities(round(lat, 5), round(lon, 5))  # cached on disk
     except Exception as exc:  # network boundary
         st.error(f"Amenity lookup failed: {exc}")
         return
