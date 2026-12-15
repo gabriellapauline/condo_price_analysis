@@ -1,0 +1,395 @@
+"""Streamlit UI: explore the market, then test a specific unit."""
+
+from __future__ import annotations
+
+import math
+import os
+
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+
+from condo import demo, geo, market, transactions, ura
+from dataclasses import replace
+
+from condo.finance import MAX_LTV, Purchase, Residency, breakeven_appreciation, evaluate
+from condo.recommend import recommend
+
+st.set_page_config(page_title="Condo price analysis", layout="wide")
+
+SERIES = ["#257de0", "#f47230", "#00b894"]  # validated categorical slots 1-3
+SEQUENTIAL = "Blues"
+GOOD, BAD = "#008a17", "#ec4647"
+SEGMENT_COLORS = dict(zip(["CCR", "RCR", "OCR"], SERIES))
+
+
+def money(x: float) -> str:
+    return f"-${-x:,.0f}" if x < 0 else f"${x:,.0f}"
+
+
+def style(fig: go.Figure, height: int = 360) -> go.Figure:
+    fig.update_layout(
+        height=height,
+        margin=dict(l=10, r=10, t=70, b=10),
+        hovermode="x unified" if any(t.type == "scatter" and t.mode == "lines" for t in fig.data) else "closest",
+        legend=dict(orientation="h", y=1.0, yanchor="bottom", x=1, xanchor="right", title_text=""),
+        plot_bgcolor="rgba(0,0,0,0)",
+    )
+    fig.update_xaxes(showgrid=False)
+    fig.update_yaxes(gridcolor="rgba(128,128,128,0.15)")
+    return fig
+
+
+@st.cache_data
+def load_store(mtime: float) -> pd.DataFrame:
+    return transactions.load()
+
+
+def store_mtime() -> float:
+    path = transactions.store_path()
+    return path.stat().st_mtime if path.exists() else 0.0
+
+
+@st.cache_data(show_spinner="Looking up nearby amenities…")
+def amenities_for(lat: float, lon: float) -> pd.DataFrame:
+    return geo.nearby_amenities(lat, lon)
+
+
+# ---------------------------------------------------------------- data tab
+
+
+def data_tab(df: pd.DataFrame) -> None:
+    st.subheader("Load transactions")
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.markdown("**URA API** (real, last 5 years)")
+        st.caption("Free key from eservice.ura.gov.sg/maps/api/reg.html")
+        key = st.text_input("URA access key", value=os.environ.get("URA_ACCESS_KEY", ""), type="password")
+        if st.button("Fetch from URA", disabled=not key):
+            with st.status("Fetching from URA…") as status:
+                try:
+                    fetched = ura.fetch_all(key, progress=lambda b: status.write(f"Batch {b} of 4"))
+                    transactions.save(fetched, replace_source="ura")
+                    status.update(label=f"Loaded {len(fetched):,} transactions", state="complete")
+                except Exception as exc:  # surface any network/API failure to the user
+                    status.update(label=f"URA fetch failed: {exc}", state="error")
+            st.rerun()
+    with c2:
+        st.markdown("**URA CSV export**")
+        st.caption("Download from URA's private residential transactions search, then upload here.")
+        upload = st.file_uploader("CSV file", type="csv")
+        if upload is not None and st.button("Import CSV"):
+            imported = ura.read_csv(upload)
+            transactions.save(imported)
+            st.success(f"Imported {len(imported):,} rows")
+            st.rerun()
+    with c3:
+        st.markdown("**Demo data** (synthetic)")
+        st.caption("Invented projects with simulated prices, for trying the app.")
+        if st.button("Load demo data"):
+            transactions.save(demo.generate(), replace_source="demo")
+            st.rerun()
+        if (df.source == "demo").any() and st.button("Remove demo data"):
+            transactions.store_path().unlink(missing_ok=True)
+            if (df.source != "demo").any():
+                transactions.save(df[df.source != "demo"])
+            st.rerun()
+
+    if len(df):
+        st.divider()
+        counts = df.groupby("source").agg(rows=("price", "size"), first=("contract_date", "min"), last=("contract_date", "max"))
+        st.dataframe(counts, width="stretch")
+
+
+# ---------------------------------------------------------------- market tab
+
+
+def market_tab(df: pd.DataFrame) -> None:
+    f1, f2, f3, f4 = st.columns(4)
+    types = sorted(df.property_type.dropna().unique())
+    chosen_types = f1.multiselect("Property type", types, default=[t for t in types if "ondo" in t or "partment" in t] or types)
+    segments = f2.multiselect("Market segment", ["CCR", "RCR", "OCR"], default=["CCR", "RCR", "OCR"])
+    sales = sorted(df.type_of_sale.dropna().unique())
+    chosen_sales = f3.multiselect("Type of sale", sales, default=sales)
+    lo, hi = df.contract_date.min().date(), df.contract_date.max().date()
+    period = f4.slider("Contract date", lo, hi, (lo, hi), format="MMM YYYY")
+
+    view = df[
+        df.property_type.isin(chosen_types)
+        & df.market_segment.isin(segments)
+        & df.type_of_sale.isin(chosen_sales)
+        & df.contract_date.between(pd.Timestamp(period[0]), pd.Timestamp(period[1]))
+    ]
+    if view.empty:
+        st.info("No transactions match these filters.")
+        return
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Transactions", f"{len(view):,}")
+    m2.metric("Median psf", money(view.psf.median()))
+    m3.metric("Median price", money(view.price.median()))
+    m4.metric("Projects", f"{view.project.nunique():,}")
+
+    q = view.assign(quarter=view.contract_date.dt.to_period("Q").dt.start_time)
+    trend = q.groupby(["quarter", "market_segment"]).psf.median().reset_index()
+    fig = px.line(trend, x="quarter", y="psf", color="market_segment", color_discrete_map=SEGMENT_COLORS,
+                  category_orders={"market_segment": list(SEGMENT_COLORS)},
+                  labels={"psf": "Median $ psf", "quarter": "", "market_segment": "Segment"},
+                  title="Median price per square foot by quarter")
+    fig.update_traces(line_width=2, hovertemplate="%{y:$,.0f}")
+    c1, c2 = st.columns(2)
+    c1.plotly_chart(style(fig), width="stretch")
+
+    volume = q.groupby("quarter").size().reset_index(name="sales")
+    fig = px.bar(volume, x="quarter", y="sales", title="Transactions per quarter", labels={"quarter": "", "sales": "Sales"})
+    fig.update_traces(marker_color=SERIES[0], hovertemplate="%{y:,} sales")
+    c2.plotly_chart(style(fig), width="stretch")
+
+    by_district = view.groupby("district").psf.median().sort_values().reset_index()
+    by_district["district"] = "D" + by_district.district.astype(str)
+    fig = px.bar(by_district, x="psf", y="district", orientation="h", title="Median psf by postal district",
+                 labels={"psf": "Median $ psf", "district": "District"})
+    fig.update_traces(marker_color=SERIES[0], hovertemplate="%{y}: %{x:$,.0f} psf")
+    fig.update_yaxes(type="category")
+    c1, c2 = st.columns(2)
+    c1.plotly_chart(style(fig, height=max(360, 18 * len(by_district))), width="stretch")
+
+    projects = transactions.projects_with_location(view).dropna(subset=["lat", "lon"])
+    if len(projects):
+        fig = px.scatter_map(projects, lat="lat", lon="lon", color="median_psf", size="transactions",
+                             color_continuous_scale=SEQUENTIAL, hover_name="project", zoom=10.3,
+                             hover_data={"median_psf": ":$,.0f", "transactions": True, "lat": False, "lon": False},
+                             center=dict(lat=projects.lat.mean(), lon=projects.lon.mean()),
+                             labels={"median_psf": "Median psf"},
+                             title="Projects (colour = median psf, size = sales)", map_style="carto-positron")
+        c2.plotly_chart(style(fig, height=max(360, 18 * len(by_district))), width="stretch")
+
+    st.markdown("**Projects**")
+    table = transactions.projects_with_location(view).drop(columns=["lat", "lon"]).sort_values("transactions", ascending=False)
+    st.dataframe(table, width="stretch", hide_index=True,
+                 column_config={"median_psf": st.column_config.NumberColumn("Median psf", format="$%.0f"),
+                                "last_sale": st.column_config.DateColumn("Last sale", format="MMM YYYY")})
+
+
+# ---------------------------------------------------------------- analyse tab
+
+
+def analyse_tab(df: pd.DataFrame) -> None:
+    st.caption("Enter a listing from PropertyGuru, 99.co or elsewhere. Pick its project to compare against actual sales.")
+    projects = sorted(df.project.dropna().unique())
+    a, b, c = st.columns(3)
+    with a:
+        st.markdown("**The unit**")
+        project = st.selectbox("Project", projects, index=None, placeholder="Search projects with sales data")
+        price = st.number_input("Asking price ($)", min_value=100_000, value=1_500_000, step=10_000)
+        area_sqft = st.number_input("Size (sqft)", min_value=200, value=1_000, step=10)
+        rent = st.number_input("Expected monthly rent ($, 0 if you live in it)", min_value=0, value=0, step=100)
+        maintenance = st.number_input("Monthly maintenance fee ($)", min_value=0, value=350, step=10)
+        property_tax = st.number_input("Annual property tax ($)", min_value=0, value=2_000, step=100)
+    with b:
+        st.markdown("**Financing**")
+        downpayment = st.number_input("Downpayment ($)", min_value=0, max_value=int(price), value=int(price * 0.25), step=10_000)
+        rate = st.number_input("Mortgage interest rate (%/yr)", min_value=0.0, max_value=15.0, value=2.8, step=0.05)
+        tenure = st.slider("Loan tenure (years)", 5, 35, 30)
+        residency = st.selectbox("Buyer", list(Residency), format_func=lambda r: r.value)
+        nth = st.selectbox("This will be your…", [1, 2, 3], format_func=lambda n: ["1st property", "2nd property", "3rd+ property"][n - 1])
+    with c:
+        st.markdown("**Holding plan**")
+        holding = st.slider("Holding period (years)", 1.0, 20.0, 5.0, step=0.5,
+                            help="Seller's Stamp Duty applies if you sell within 4 years (16/12/8/4%).")
+        selling_cost = st.number_input("Selling costs (% of sale price)", min_value=0.0, max_value=5.0, value=2.0, step=0.1)
+        growth = market.growth_estimate(df, project) if len(df) else None
+        default_growth = round(growth.mean * 100, 1) if growth else 2.0
+        if growth:
+            st.caption(f"History ({growth.level}, {growth.quarters} quarters): {growth.mean:.1%}/yr average, {growth.std:.1%} volatility.")
+        appreciation = st.number_input("Expected price growth (%/yr)", min_value=-20.0, max_value=30.0, value=default_growth, step=0.1)
+
+    try:
+        p = Purchase(
+            price=price, downpayment=downpayment, annual_interest_rate=rate / 100, holding_years=holding,
+            annual_appreciation=appreciation / 100, loan_tenure_years=tenure, residency=residency, nth_property=nth,
+            monthly_rent=rent, monthly_maintenance=maintenance, annual_property_tax=property_tax,
+            selling_cost_rate=selling_cost / 100,
+        )
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    if p.ltv_exceeded:
+        st.warning(f"Loan is {p.loan / p.price:.0%} of price. Banks lend at most {MAX_LTV:.0%} on a first housing loan, so you'd need at least {money(p.price * (1 - MAX_LTV))} down.")
+
+    outcome = evaluate(p)
+    be = breakeven_appreciation(p)
+    # Centre the simulation on the user's growth assumption, with historical volatility when known.
+    spread = market.Growth(appreciation / 100, growth.std if growth else 0.05, 0, "assumption")
+    sim = market.simulate(p, spread)
+    comps = market.comparables(df, project, area_sqft) if project else df.iloc[0:0]
+    listing_psf = price / area_sqft
+    comps_psf = float(comps.psf.median()) if len(comps) else None
+    verdict = recommend(outcome, be, growth, sim, listing_psf, comps_psf, len(comps))
+
+    st.divider()
+    icon = {"Favourable": "✅", "Marginal": "⚠️", "Unfavourable": "⛔"}[verdict.label]
+    st.subheader(f"{icon} {verdict.label}")
+    for s in verdict.signals:
+        mark = "▲" if s.score > 0 else "▼" if s.score < 0 else "●"
+        st.markdown(f"{mark} **{s.name}.** {s.detail}")
+
+    m = st.columns(5)
+    m[0].metric("Net profit (base case)", money(outcome.net_profit))
+    m[1].metric("Return on cash", f"{outcome.roi:.1%}")
+    m[2].metric("Annualised (IRR)", "n/a" if math.isnan(outcome.annualized_return) else f"{outcome.annualized_return:.1%}")
+    m[3].metric("Chance of profit", f"{sim.probability_of_profit:.0%}")
+    m[4].metric("Breakeven growth", f"{be:.1%}/yr")
+
+    left, right = st.columns(2)
+    with left:
+        st.plotly_chart(style(waterfall(outcome)), width="stretch")
+    with right:
+        st.plotly_chart(style(histogram(sim)), width="stretch")
+
+    left, right = st.columns(2)
+    with left:
+        st.plotly_chart(style(sensitivity(p), height=380), width="stretch")
+    with right:
+        if project and len(comps):
+            st.plotly_chart(style(comps_chart(comps, listing_psf, project)), width="stretch")
+        elif project:
+            st.info("No sales of similar size in this project in the last 24 months.")
+        else:
+            st.info("Pick a project to compare the asking price with actual sales.")
+
+    with st.expander("Cost breakdown"):
+        rows = {
+            "Downpayment": p.downpayment, "Buyer's stamp duty": outcome.bsd, "Additional buyer's stamp duty": outcome.absd,
+            "Legal fees (buying)": p.buying_legal_fees, "Monthly instalment": outcome.monthly_installment,
+            "Interest paid while holding": outcome.interest_paid, "Principal repaid while holding": outcome.principal_repaid,
+            "Maintenance + property tax": outcome.holding_costs, "Rent received": outcome.rental_income,
+            "Projected sale price": outcome.sale_price, "Seller's stamp duty": outcome.ssd,
+            "Selling costs": outcome.selling_costs, "Loan repaid at sale": outcome.outstanding_loan,
+        }
+        st.dataframe(pd.DataFrame({"Item": rows.keys(), "Amount": [money(v) for v in rows.values()]}), hide_index=True, width="stretch")
+
+    location_section(df, project)
+
+
+def waterfall(o) -> go.Figure:
+    items = [
+        ("Sale price", o.sale_price), ("Loan repaid", -o.outstanding_loan), ("Upfront cash", -o.upfront_cash),
+        ("Instalments", -(o.interest_paid + o.principal_repaid)), ("Upkeep", -o.holding_costs),
+        ("Rent", o.rental_income), ("SSD", -o.ssd), ("Selling costs", -o.selling_costs),
+    ]
+    items = [(k, v) for k, v in items if abs(v) > 0.5]
+    fig = go.Figure(go.Waterfall(
+        x=[k for k, _ in items] + ["Net profit"], y=[v for _, v in items] + [0],
+        measure=["relative"] * len(items) + ["total"],
+        increasing_marker_color=GOOD, decreasing_marker_color=BAD, totals_marker_color=SERIES[0],
+        connector_line_color="rgba(128,128,128,0.4)", hovertemplate="%{x}: %{y:$,.0f}<extra></extra>",
+    ))
+    fig.update_layout(title="Where the money goes (base case)", showlegend=False)
+    return fig
+
+
+def histogram(sim: market.Simulation) -> go.Figure:
+    profits = sim.profits
+    fig = go.Figure()
+    for name, mask, color in (("Loss", profits <= 0, BAD), ("Profit", profits > 0, GOOD)):
+        fig.add_histogram(x=profits[mask], name=name, marker_color=color, xbins=dict(size=(profits.max() - profits.min()) / 60 or 1),
+                          hovertemplate="%{x:$,.0f}: %{y} runs<extra></extra>")
+    fig.add_vline(x=sim.percentile(50), line_dash="dot", annotation_text=f"median {money(sim.percentile(50))}")
+    fig.update_layout(title="Simulated net profit (10,000 price paths)", barmode="overlay", bargap=0.02,
+                      xaxis_title="Net profit ($)", yaxis_title="Runs")
+    return fig
+
+
+def sensitivity(p: Purchase) -> go.Figure:
+    years = np.arange(1, 16)
+    growth = np.round(np.arange(-0.02, 0.0601, 0.01), 3)
+    z = [[evaluate(replace(p, holding_years=float(y), annual_appreciation=float(g))).net_profit for y in years] for g in growth]
+    lim = max(abs(np.min(z)), abs(np.max(z)))
+    fig = go.Figure(go.Heatmap(
+        z=z, x=years, y=[round(g * 100) for g in growth], colorscale=[[0, BAD], [0.5, "#f0f0f0"], [1, SERIES[0]]],
+        zmin=-lim, zmax=lim, colorbar=dict(title="Profit"),
+        hovertemplate="Hold %{x} yrs, growth %{y}/yr: %{z:$,.0f}<extra></extra>",
+    ))
+    fig.update_layout(title="Net profit by holding period and price growth", xaxis_title="Years held", yaxis_title="Price growth per year")
+    fig.update_yaxes(ticksuffix="%", dtick=1)
+    fig.update_traces(hovertemplate="Hold %{x} yrs, growth %{y}%/yr: %{z:$,.0f}<extra></extra>")
+    return fig
+
+
+def comps_chart(comps: pd.DataFrame, listing_psf: float, project: str) -> go.Figure:
+    fig = px.scatter(comps, x="contract_date", y="psf", hover_data={"area_sqft": ":,.0f", "floor_range": True, "price": ":$,.0f"},
+                     labels={"psf": "$ psf", "contract_date": ""}, title=f"Recent similar-size sales in {project}")
+    fig.update_traces(marker=dict(size=9, color=SERIES[0], line=dict(width=2, color="white")))
+    fig.add_hline(y=listing_psf, line_color=SERIES[1], line_width=2, annotation_text=f"Asking ${listing_psf:,.0f} psf")
+    fig.add_hline(y=comps.psf.median(), line_dash="dot", annotation_text=f"Median ${comps.psf.median():,.0f}",
+                  annotation_position="bottom right")
+    return fig
+
+
+def location_section(df: pd.DataFrame, project: str | None) -> None:
+    st.divider()
+    st.subheader("Location")
+    known = df[(df.project == project) & df.lat.notna()].tail(1) if project else df.iloc[0:0]
+    query = st.text_input("Look up address, postal code or project", value="" if len(known) else (project or ""))
+    lat = lon = None
+    if query:
+        try:
+            places = geo.geocode(query)
+        except Exception as exc:  # network boundary
+            st.error(f"Geocoding failed: {exc}")
+            return
+        if not places:
+            st.warning("No match.")
+            return
+        place = st.selectbox("Match", places, format_func=lambda pl: pl.address)
+        lat, lon = place.lat, place.lon
+    elif len(known):
+        lat, lon = float(known.lat.iloc[0]), float(known.lon.iloc[0])
+    if lat is None:
+        st.caption("Pick a project with coordinates or type an address to see nearby MRT stations, schools and amenities.")
+        return
+    try:
+        amenities = amenities_for(round(lat, 5), round(lon, 5))
+    except Exception as exc:  # network boundary
+        st.error(f"Amenity lookup failed: {exc}")
+        return
+    summary = geo.amenity_summary(amenities)
+    left, right = st.columns([2, 3])
+    left.dataframe(summary, hide_index=True, width="stretch", column_config={
+        "nearest_m": st.column_config.NumberColumn("Nearest (m)", format="%d"),
+        "within_1km": st.column_config.NumberColumn("Within 1 km"),
+    })
+    pts = pd.concat([amenities, pd.DataFrame([{"category": "This unit", "name": "This unit", "lat": lat, "lon": lon, "distance_m": 0}])])
+    pts["kind"] = np.where(pts.category == "This unit", "This unit", "Amenity")
+    fig = px.scatter_map(pts, lat="lat", lon="lon", hover_name="name", color="kind", zoom=14, center=dict(lat=lat, lon=lon),
+                         color_discrete_map={"Amenity": SERIES[0], "This unit": SERIES[1]},
+                         hover_data={"category": True, "distance_m": True, "kind": False, "lat": False, "lon": False},
+                         map_style="carto-positron")
+    fig.update_traces(marker_size=10)
+    right.plotly_chart(style(fig, height=420), width="stretch")
+    st.caption("Amenities from OpenStreetMap contributors. Schools within 1 km matter for Primary 1 registration priority.")
+
+
+# ---------------------------------------------------------------- page
+
+st.title("Condo price analysis")
+df = load_store(store_mtime())
+if (df.source == "demo").any():
+    st.warning("Demo data loaded: these projects and prices are synthetic. Load URA data in the Data tab for real analysis.")
+
+tabs = st.tabs(["Analyse a unit", "Market", "Data"])
+if df.empty:
+    with tabs[0]:
+        st.info("No transactions yet. Load URA data or the demo dataset in the Data tab.")
+    with tabs[1]:
+        st.info("No transactions yet.")
+else:
+    with tabs[0]:
+        analyse_tab(df)
+    with tabs[1]:
+        market_tab(df)
+with tabs[2]:
+    data_tab(df)

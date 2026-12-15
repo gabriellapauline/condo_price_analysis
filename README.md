@@ -1,1 +1,64 @@
 # Condo price analysis
+
+Explore Singapore private residential sale prices and test whether a specific unit,
+such as a PropertyGuru or 99.co listing, is likely to make money over your holding
+period, given your mortgage rate and downpayment.
+
+## What it does
+
+- **Data.** Pulls 5 years of caveated transactions from the URA Data Service API,
+  imports URA's CSV export, or loads synthetic demo data for trying the app.
+- **Location.** Geocodes an address or project, then lists nearby MRT/LRT stations,
+  schools (primary schools separately), supermarkets, malls, hawker centres, parks and
+  clinics from OpenStreetMap, with distances.
+- **Market charts.** Median psf by quarter and segment, volume, psf by district, and a
+  project map.
+- **Unit analysis.** Models the whole buy, hold and sell cycle: BSD, ABSD, mortgage
+  amortisation, maintenance, property tax, rent, SSD and selling costs. It reports net
+  profit, return on cash, IRR, breakeven price growth, a 10,000-path Monte Carlo using
+  historical volatility, a holding period × growth sensitivity grid, and a comparison
+  with recent similar-size sales in the same project.
+- **Verdict.** Scores asking price vs comparables, breakeven vs historical growth,
+  chance of profit and IRR into Favourable, Marginal or Unfavourable, with reasons.
+
+## Run it
+
+```sh
+uv sync
+uv run streamlit run app/streamlit_app.py
+```
+
+Then load data from the **Data** tab, or from the command line:
+
+```sh
+export URA_ACCESS_KEY=...          # free: https://eservice.ura.gov.sg/maps/api/reg.html
+uv run condo fetch-ura             # real transactions, replaces the previous URA pull
+uv run condo import-csv export.csv # URA website CSV export
+uv run condo demo                  # synthetic data, labelled DEMO in the app
+uv run condo status
+```
+
+Data is stored in `data/` (git-ignored). Set `CONDO_DATA_DIR` to put it elsewhere.
+
+Geocoding uses OpenStreetMap Nominatim by default. Set `ONEMAP_TOKEN` to use OneMap
+instead, which has better coverage of Singapore building names.
+
+## Listings
+
+PropertyGuru and similar portals block automated access and forbid scraping in their
+terms, so the app does not scrape them. Copy the asking price and size from the
+listing into the **Analyse a unit** tab and pick the project. The comparison then uses
+URA's recorded sale prices.
+
+## Assumptions to check
+
+Stamp duty rates are in `src/condo/finance.py`: BSD bands from Feb 2023, ABSD from
+27 Apr 2023, SSD (16/12/8/4% within 4 years) for purchases from 4 Jul 2025. Verify them
+with IRAS before relying on a result. The model treats rent, maintenance and property
+tax as flat, and ignores refinancing, vacancy and CPF accrued interest.
+
+## Tests
+
+```sh
+uv run pytest
+```
