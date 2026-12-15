@@ -140,7 +140,13 @@ def _overpass(query: str) -> list[dict]:
         try:
             resp = requests.post(url, data={"data": query}, headers=HEADERS, timeout=90)
             resp.raise_for_status()
-            return resp.json().get("elements", [])
+            body = resp.json()
+            # Overpass answers 200 with an empty element list and a remark when a query
+            # times out or hits a runtime error; treat that as a failed mirror.
+            remark = str(body.get("remark", "")).lower()
+            if any(word in remark for word in ("error", "timed out", "timeout")):
+                raise ValueError(f"Overpass remark: {body['remark']}")
+            return body.get("elements", [])
         except (requests.RequestException, ValueError) as exc:
             errors.append(f"{url}: {exc}")
     raise RuntimeError("all Overpass mirrors failed:\n" + "\n".join(errors))
@@ -174,8 +180,9 @@ def nearby_amenities(lat: float, lon: float, radius_m: int = 1500) -> pd.DataFra
     df = pd.DataFrame(rows, columns=["category", "name", "lat", "lon", "distance_m"])
     # Large stations and parks come back as several elements: keep the nearest per name.
     df = df.sort_values("distance_m").drop_duplicates(["category", "name"]).reset_index(drop=True)
-    cache_file.parent.mkdir(parents=True, exist_ok=True)
-    cache_file.write_text(df.to_json(orient="records"))
+    if not df.empty:  # an empty answer may be a quiet failure; ask again next time
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(df.to_json(orient="records"))
     return df
 
 
