@@ -69,8 +69,9 @@ LTV_STANDARD: tuple[float, float, float] = (0.75, 0.45, 0.35)
 LTV_REDUCED: tuple[float, float, float] = (0.55, 0.25, 0.15)
 MAX_STANDARD_TENURE = 30
 MAX_AGE_PLUS_TENURE = 65
-MIN_CASH_AT_TOP_LTV = 0.05  # of price, when LTV is 75%
-MIN_CASH_OTHERWISE = 0.25
+# Minimum cash downpayment (share of price) for the 1st, 2nd and 3rd+ housing loan.
+MIN_CASH_STANDARD: tuple[float, float, float] = (0.05, 0.25, 0.25)
+MIN_CASH_REDUCED: tuple[float, float, float] = (0.10, 0.25, 0.25)
 
 
 @dataclass(frozen=True)
@@ -93,7 +94,7 @@ def ltv_cap(housing_loans: int, tenure_years: int, borrower_age: int) -> LtvCap:
         reason += f", tenure over {MAX_STANDARD_TENURE} years"
     if old:
         reason += f", age {borrower_age} + tenure {tenure_years} exceeds {MAX_AGE_PLUS_TENURE}"
-    min_cash = MIN_CASH_AT_TOP_LTV if ltv == LTV_STANDARD[0] else MIN_CASH_OTHERWISE
+    min_cash = (MIN_CASH_REDUCED if reduced else MIN_CASH_STANDARD)[tier]
     return LtvCap(ltv=ltv, min_cash_rate=min_cash, reason=reason)
 
 
