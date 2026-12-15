@@ -41,7 +41,7 @@ def analyse(df: pd.DataFrame, listing: Listing, purchase: Purchase, *, growth_ov
     historical estimate, or DEFAULT_GROWTH when there is none. The simulation's
     spread comes from history, or DEFAULT_VOLATILITY.
     """
-    growth = market.growth_estimate(df, listing.project) if len(df) else None
+    growth = market.growth_estimate(df, listing.project)
     if growth_override is not None:
         assumed = growth_override
     else:

@@ -12,7 +12,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from condo import demo, geo, market, transactions, ura
-from condo.transactions import Source
+from condo.transactions import SEGMENTS, Source
 from dataclasses import replace
 
 from condo.analysis import Listing, analyse
@@ -24,18 +24,19 @@ st.set_page_config(page_title="Condo price analysis", layout="wide")
 SERIES = ["#257de0", "#f47230", "#00b894"]  # validated categorical slots 1-3
 SEQUENTIAL = "Blues"
 GOOD, BAD = "#008a17", "#ec4647"
-SEGMENT_COLORS = dict(zip(["CCR", "RCR", "OCR"], SERIES)) | {"Unknown": "#8a8a8a"}
+SEGMENT_COLORS = dict(zip(SEGMENTS, SERIES)) | {"Unknown": "#8a8a8a"}
+CONDO_TYPES = ("Condominium", "Apartment", "Executive Condominium")  # default property-type filter
 
 
 def money(x: float) -> str:
     return f"-${-x:,.0f}" if x < 0 else f"${x:,.0f}"
 
 
-def style(fig: go.Figure, height: int = 360) -> go.Figure:
+def style(fig: go.Figure, height: int = 360, hovermode: str = "closest") -> go.Figure:
     fig.update_layout(
         height=height,
         margin=dict(l=10, r=10, t=70, b=10),
-        hovermode="x unified" if any(t.type == "scatter" and t.mode == "lines" for t in fig.data) else "closest",
+        hovermode=hovermode,
         legend=dict(orientation="h", y=1.0, yanchor="bottom", x=1, xanchor="right", title_text=""),
         plot_bgcolor="rgba(0,0,0,0)",
     )
@@ -134,7 +135,7 @@ def market_tab(df: pd.DataFrame) -> None:
     df = df.assign(market_segment=df.market_segment.fillna("Unknown"))  # keep rows with no segment filterable
     f1, f2, f3, f4 = st.columns(4)
     types = sorted(df.property_type.dropna().unique())
-    chosen_types = f1.multiselect("Property type", types, default=[t for t in types if "ondo" in t or "partment" in t] or types)
+    chosen_types = f1.multiselect("Property type", types, default=[t for t in types if t in CONDO_TYPES] or types)
     segments = f2.multiselect("Market segment", list(SEGMENT_COLORS), default=list(SEGMENT_COLORS))
     sales = sorted(df.type_of_sale.dropna().unique())
     chosen_sales = f3.multiselect("Type of sale", sales, default=sales)
@@ -169,7 +170,7 @@ def market_tab(df: pd.DataFrame) -> None:
                   title="Median price per square foot by quarter")
     fig.update_traces(line_width=2, hovertemplate="%{y:$,.0f}")
     c1, c2 = st.columns(2)
-    c1.plotly_chart(style(fig), width="stretch")
+    c1.plotly_chart(style(fig, hovermode="x unified"), width="stretch")
 
     volume = q.groupby("quarter").size().reset_index(name="sales")
     fig = px.bar(volume, x="quarter", y="sales", title="Transactions per quarter", labels={"quarter": "", "sales": "Sales"})
@@ -185,7 +186,8 @@ def market_tab(df: pd.DataFrame) -> None:
     c1, c2 = st.columns(2)
     c1.plotly_chart(style(fig, height=max(360, 18 * len(by_district))), width="stretch")
 
-    projects = transactions.projects_with_location(view).dropna(subset=["lat", "lon"])
+    summary = transactions.projects_with_location(view)
+    projects = summary.dropna(subset=["lat", "lon"])
     if len(projects):
         fig = px.scatter_map(projects, lat="lat", lon="lon", color="median_psf", size="transactions",
                              color_continuous_scale=SEQUENTIAL, hover_name="project", zoom=10.3,
@@ -196,7 +198,7 @@ def market_tab(df: pd.DataFrame) -> None:
         c2.plotly_chart(style(fig, height=max(360, 18 * len(by_district))), width="stretch")
 
     st.markdown("**Projects**")
-    table = transactions.projects_with_location(view).drop(columns=["lat", "lon"]).sort_values("transactions", ascending=False)
+    table = summary.drop(columns=["lat", "lon"]).sort_values("transactions", ascending=False)
     st.dataframe(table, width="stretch", hide_index=True,
                  column_config={"median_psf": st.column_config.NumberColumn("Median psf", format="$%.0f"),
                                 "last_sale": st.column_config.DateColumn("Last sale", format="MMM YYYY")})
@@ -238,7 +240,7 @@ def analyse_tab(df: pd.DataFrame) -> None:
         holding = st.slider("Holding period (years)", 1.0, 20.0, 5.0, step=0.5, key="holding",
                             help="Seller's Stamp Duty applies if you sell within 4 years (16/12/8/4%).")
         selling_cost = st.number_input("Selling costs (% of sale price)", min_value=0.0, max_value=5.0, value=2.0, step=0.1, key="selling_cost")
-        growth = market.growth_estimate(df, project) if len(df) else None
+        growth = market.growth_estimate(df, project)
         if growth:
             st.caption(f"History ({growth.level}, {growth.quarters} quarters): {growth.mean:.1%}/yr average, {growth.std:.1%} volatility.")
         # Blank means "use the historical estimate". Leaving it blank also means a project change
@@ -355,11 +357,10 @@ def sensitivity(p: Purchase) -> go.Figure:
     fig = go.Figure(go.Heatmap(
         z=z, x=years, y=[round(g * 100) for g in growth], colorscale=[[0, BAD], [0.5, "#f0f0f0"], [1, SERIES[0]]],
         zmin=-lim, zmax=lim, colorbar=dict(title="Profit"),
-        hovertemplate="Hold %{x} yrs, growth %{y}/yr: %{z:$,.0f}<extra></extra>",
+        hovertemplate="Hold %{x} yrs, growth %{y}%/yr: %{z:$,.0f}<extra></extra>",
     ))
     fig.update_layout(title="Net profit by holding period and price growth", xaxis_title="Years held", yaxis_title="Price growth per year")
     fig.update_yaxes(ticksuffix="%", dtick=1)
-    fig.update_traces(hovertemplate="Hold %{x} yrs, growth %{y}%/yr: %{z:$,.0f}<extra></extra>")
     return fig
 
 

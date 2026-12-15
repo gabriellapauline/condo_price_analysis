@@ -8,15 +8,16 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import BinaryIO
 
 import numpy as np
 import pandas as pd
 import requests
 
-from .geo import svy21_to_wgs84
+from .geo import HEADERS, svy21_to_wgs84
+from .transactions import SQFT_PER_SQM
 
 BASE = "https://eservice.ura.gov.sg/uraDataService"
-HEADERS = {"User-Agent": "condo-price-analysis/0.1"}
 SALE_TYPES = {"1": "New Sale", "2": "Sub Sale", "3": "Resale"}
 
 
@@ -121,26 +122,21 @@ def _key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
-def read_csv(path: str | Path) -> pd.DataFrame:
+def read_csv(path: str | Path | BinaryIO) -> pd.DataFrame:
     raw = pd.read_csv(path)
-    renamed = {}
-    for col in raw.columns:
-        key = _key(col)
-        if key in CSV_ALIASES:
-            renamed[col] = CSV_ALIASES[key]
-        elif key.startswith("price") or key.startswith("transactedprice"):
-            renamed[col] = "price"
-        elif key.startswith("areasqm"):
-            renamed[col] = "area_sqm"
-        elif key.startswith("areasqft"):
-            renamed[col] = "area_sqft"
+    renamed = {col: CSV_ALIASES[_key(col)] for col in raw.columns if _key(col) in CSV_ALIASES}
     df = raw.rename(columns=renamed)
-    df = df.loc[:, ~df.columns.duplicated()]
+    clashes = sorted({name for name in df.columns[df.columns.duplicated()]})
+    if clashes:
+        raise ValueError(
+            "CSV has several columns for the same field: "
+            + "; ".join(f"{name} <- {[c for c, n in renamed.items() if n == name]}" for name in clashes)
+        )
     for col in ("price", "area_sqm", "area_sqft"):
         if col in df:
             df[col] = pd.to_numeric(df[col].astype(str).str.replace(r"[,$\s]", "", regex=True), errors="coerce")
     if "area_sqm" not in df and "area_sqft" in df:
-        df["area_sqm"] = df["area_sqft"] / 10.7639
+        df["area_sqm"] = df["area_sqft"] / SQFT_PER_SQM
     if "units" in df:
         df = df[pd.to_numeric(df["units"], errors="coerce").fillna(1) == 1]
     if "contract_date" in df:

@@ -8,6 +8,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .transactions import SQFT_PER_SQM
+
 # (name, district, segment, tenure, lat, lon, base psf in 2020)
 DEMO_PROJECTS = [
     ("DEMO Orchard Vista", "09", "CCR", "Freehold", 1.3040, 103.8320, 2600),
@@ -44,7 +46,7 @@ def generate(seed: int = 42, start: str = "2020-01-01", end: str = "2025-12-01")
                         "type_of_sale": "Resale",
                         "floor_range": f"{floor:02d}-{floor + 4:02d}",
                         "area_sqm": round(area_sqm, 1),
-                        "price": round(psf * area_sqm * 10.7639, -3),
+                        "price": round(psf * area_sqm * SQFT_PER_SQM, -3),
                         "contract_date": month,
                         "lat": lat,
                         "lon": lon,

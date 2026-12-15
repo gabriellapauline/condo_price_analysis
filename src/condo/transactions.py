@@ -31,6 +31,9 @@ class Source(StrEnum):
         return self is not Source.CSV
 
 
+SEGMENTS = ("CCR", "RCR", "OCR")
+REQUIRED = ("project", "area_sqm", "price", "contract_date")
+
 COLUMNS: dict[str, str] = {
     "project": "string",
     "street": "string",
@@ -61,7 +64,7 @@ def normalize_floor_range(value: object) -> object:
 
 def normalize(df: pd.DataFrame) -> pd.DataFrame:
     """Coerce a source frame into the canonical columns and add derived ones."""
-    missing = [c for c in ("project", "area_sqm", "price", "contract_date") if c not in df]
+    missing = [c for c in REQUIRED if c not in df]
     if missing:
         raise ValueError(f"missing required columns: {missing}")
     out = pd.DataFrame(index=df.index)
@@ -74,7 +77,7 @@ def normalize(df: pd.DataFrame) -> pd.DataFrame:
         else:
             out[col] = out[col].astype("string")
     out["floor_range"] = out.floor_range.map(normalize_floor_range).astype("string")
-    out = out.dropna(subset=["project", "area_sqm", "price", "contract_date"])
+    out = out.dropna(subset=list(REQUIRED))
     out = out[(out.area_sqm > 0) & (out.price > 0)]
     out["area_sqft"] = out.area_sqm * SQFT_PER_SQM
     out["psf"] = out.price / out.area_sqft

@@ -87,3 +87,42 @@ def test_unknown_project_still_gets_a_market_level_analysis():
     result = analyse(df, Listing(None, 1_400_000, 1_000), p)
     assert result.comps.empty
     assert result.growth.level == "whole market"
+
+
+@pytest.mark.parametrize(
+    "header, row, area_sqm",
+    [
+        ("Project Name,Transacted Price ($),Area (SQM),Sale Date,Postal District", 'A,"1,200,000",90,Mar-24,D09', 90),
+        ("project,price,area_sqft,contract_date,district", "A,1200000,1076.39,01/03/2024,9", 100),
+        ("PROJECT NAME,TRANSACTED PRICE,AREA SQM,DATE OF SALE,DISTRICT", "A,$1200000,90,Mar-24,09", 90),
+    ],
+)
+def test_read_csv_accepts_header_variants(tmp_path, header, row, area_sqm):
+    path = tmp_path / "x.csv"
+    path.write_text(f"{header}\n{row}\n")
+    df = transactions.normalize(ura.read_csv(path))
+    assert len(df) == 1
+    assert df.price[0] == 1_200_000
+    assert df.area_sqm[0] == pytest.approx(area_sqm, rel=1e-4)
+    assert df.contract_date[0] == pd.Timestamp("2024-03-01")
+    assert df.district[0] == "09"
+
+
+def test_read_csv_skips_bulk_deals(tmp_path):
+    path = tmp_path / "x.csv"
+    path.write_text("Project,Price,Area SQM,Sale Date,No. of Units\nA,1000000,90,Mar-24,1\nB,9000000,900,Mar-24,12\n")
+    assert ura.read_csv(path).project.tolist() == ["A"]
+
+
+def test_read_csv_refuses_ambiguous_columns(tmp_path):
+    path = tmp_path / "x.csv"
+    path.write_text("Project,Price,Transacted Price ($),Area SQM,Sale Date\nA,1,2,90,Mar-24\n")
+    with pytest.raises(ValueError, match="several columns"):
+        ura.read_csv(path)
+
+
+def test_read_csv_without_required_columns_says_which_are_missing(tmp_path):
+    path = tmp_path / "x.csv"
+    path.write_text("Project,Price\nA,1\n")
+    with pytest.raises(ValueError, match="missing required columns"):
+        transactions.normalize(ura.read_csv(path))
