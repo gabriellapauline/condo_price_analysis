@@ -58,7 +58,7 @@ The app fills in the asking price, size, current rent (if the unit is tenanted),
 downpayment, and the project when it matches one in your transaction data. It also
 shows bedrooms, bathrooms, tenure, year built and district. Check the values before
 relying on the result. The parser looks for patterns, not one site's layout, so it
-also works on 99.co and similar pages.
+should work on 99.co and similar pages too, but only PropertyGuru has been tested.
 
 ## Assumptions to check
 
