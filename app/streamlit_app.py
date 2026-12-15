@@ -17,7 +17,7 @@ from dataclasses import replace
 
 from condo.finance import (Outcome, Purchase, Residency, breakeven_appreciation, evaluate, profit_for_sale_prices,
                            projected_price)
-from condo.recommend import recommend
+from condo.recommend import Label, recommend
 
 st.set_page_config(page_title="Condo price analysis", layout="wide")
 
@@ -284,7 +284,7 @@ def analyse_tab(df: pd.DataFrame) -> None:
     verdict = recommend(outcome, be, growth, sim, listing_psf, comps_psf, len(comps))
 
     st.divider()
-    icon = {"Favourable": "✅", "Marginal": "⚠️", "Unfavourable": "⛔"}[verdict.label]
+    icon = {Label.FAVOURABLE: "✅", Label.MARGINAL: "⚠️", Label.UNFAVOURABLE: "⛔"}[verdict.label]
     st.subheader(f"{icon} {verdict.label}")
     for s in verdict.signals:
         mark = "▲" if s.score > 0 else "▼" if s.score < 0 else "●"
@@ -345,7 +345,7 @@ def histogram(sim: market.Simulation) -> go.Figure:
         fig.add_histogram(x=profits[mask], name=name, marker_color=color, xbins=dict(size=(profits.max() - profits.min()) / 60 or 1),
                           hovertemplate="%{x:$,.0f}: %{y} runs<extra></extra>")
     fig.add_vline(x=sim.percentile(50), line_dash="dot", annotation_text=f"median {money(sim.percentile(50))}")
-    fig.update_layout(title="Simulated net profit (10,000 price paths)", barmode="overlay", bargap=0.02,
+    fig.update_layout(title=f"Simulated net profit ({len(sim.profits):,} price paths)", barmode="overlay", bargap=0.02,
                       xaxis_title="Net profit ($)", yaxis_title="Runs")
     return fig
 
