@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 from dataclasses import dataclass
 from functools import cache
 
@@ -13,7 +14,12 @@ import requests
 
 HEADERS = {"User-Agent": "condo-price-analysis/0.1"}
 ONEMAP_SEARCH = "https://www.onemap.gov.sg/api/common/elastic/search"
-OVERPASS = "https://overpass-api.de/api/interpreter"
+NOMINATIM = "https://nominatim.openstreetmap.org/search"
+OVERPASS_MIRRORS = (
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+)
 
 
 @cache
@@ -47,26 +53,49 @@ class Place:
 
 
 def geocode(query: str, limit: int = 5) -> list[Place]:
-    """Search OneMap (Singapore Land Authority) by project name, address or postal code."""
+    """Find a project, address or postal code. OneMap when ONEMAP_TOKEN is set, else Nominatim."""
+    token = os.environ.get("ONEMAP_TOKEN")
+    return _onemap(query, limit, token) if token else _nominatim(query, limit)
+
+
+def _onemap(query: str, limit: int, token: str) -> list[Place]:
     resp = requests.get(
         ONEMAP_SEARCH,
         params={"searchVal": query, "returnGeom": "Y", "getAddrDetails": "Y", "pageNum": 1},
+        headers={**HEADERS, "Authorization": token},
+        timeout=20,
+    )
+    resp.raise_for_status()
+    return [
+        Place(
+            name=r.get("BUILDING") or r.get("SEARCHVAL", ""),
+            address=r.get("ADDRESS", ""),
+            postal=r.get("POSTAL", ""),
+            lat=float(r["LATITUDE"]),
+            lon=float(r["LONGITUDE"]),
+        )
+        for r in resp.json().get("results", [])[:limit]
+    ]
+
+
+def _nominatim(query: str, limit: int) -> list[Place]:
+    resp = requests.get(
+        NOMINATIM,
+        params={"q": query, "countrycodes": "sg", "format": "jsonv2", "addressdetails": 1, "limit": limit},
         headers=HEADERS,
         timeout=20,
     )
     resp.raise_for_status()
-    places = []
-    for r in resp.json().get("results", [])[:limit]:
-        places.append(
-            Place(
-                name=r.get("BUILDING") or r.get("SEARCHVAL", ""),
-                address=r.get("ADDRESS", ""),
-                postal=r.get("POSTAL", ""),
-                lat=float(r["LATITUDE"]),
-                lon=float(r["LONGITUDE"]),
-            )
+    return [
+        Place(
+            name=r.get("name") or r["display_name"].split(",")[0],
+            address=r.get("display_name", ""),
+            postal=r.get("address", {}).get("postcode", ""),
+            lat=float(r["lat"]),
+            lon=float(r["lon"]),
         )
-    return places
+        for r in resp.json()
+    ]
 
 
 # Amenity category -> Overpass filter. Each filter is applied as nwr<filter>(around:...).
@@ -104,6 +133,19 @@ def _category(tags: dict) -> str | None:
     return None
 
 
+def _overpass(query: str) -> list[dict]:
+    """Run a query on the first Overpass mirror that answers."""
+    errors = []
+    for url in OVERPASS_MIRRORS:
+        try:
+            resp = requests.post(url, data={"data": query}, headers=HEADERS, timeout=90)
+            resp.raise_for_status()
+            return resp.json().get("elements", [])
+        except (requests.RequestException, ValueError) as exc:
+            errors.append(f"{url}: {exc}")
+    raise RuntimeError("all Overpass mirrors failed:\n" + "\n".join(errors))
+
+
 def nearby_amenities(lat: float, lon: float, radius_m: int = 1500) -> pd.DataFrame:
     """Amenities within radius_m of a point, nearest first. Cached on disk per point."""
     from .transactions import data_dir
@@ -113,10 +155,8 @@ def nearby_amenities(lat: float, lon: float, radius_m: int = 1500) -> pd.DataFra
     if cache_file.exists():
         return pd.DataFrame(json.loads(cache_file.read_text()))
 
-    resp = requests.post(OVERPASS, data={"data": _overpass_query(lat, lon, radius_m)}, headers=HEADERS, timeout=90)
-    resp.raise_for_status()
     rows = []
-    for el in resp.json().get("elements", []):
+    for el in _overpass(_overpass_query(lat, lon, radius_m)):
         tags = el.get("tags", {})
         cat = _category(tags)
         point = el.get("center") or el

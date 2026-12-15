@@ -18,7 +18,9 @@ dependencies = [
 condo = "condo.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "pytest>=8",
+]
 
 [build-system]
 requires = ["hatchling"]

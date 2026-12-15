@@ -145,7 +145,10 @@ def read_csv(path: str | Path) -> pd.DataFrame:
     if "units" in df:
         df = df[pd.to_numeric(df["units"], errors="coerce").fillna(1) == 1]
     if "contract_date" in df:
-        df["contract_date"] = pd.to_datetime(df["contract_date"], format="mixed", errors="coerce")
+        raw_dates = df["contract_date"].astype(str).str.strip()
+        parsed = pd.to_datetime(raw_dates, format="%b-%y", errors="coerce")  # URA export: "Mar-24"
+        fallback = pd.to_datetime(raw_dates[parsed.isna()], format="mixed", dayfirst=True, errors="coerce")
+        df["contract_date"] = parsed.fillna(fallback)
     if "district" in df:
         df["district"] = df["district"].astype(str).str.extract(r"(\d+)")[0].str.zfill(2)
     df["source"] = "csv"
